@@ -205,6 +205,19 @@ function AccountsTab() {
   const resetProvider = (provider: string) =>
     action(`resetAll:${provider}`, provider, () => hub(ctx, "account.resetAll", { provider }))
 
+  const moveAccount = (provider: string, account: Account, delta: -1 | 1) => {
+    const list = accounts()[provider] ?? []
+    const index = list.findIndex((item) => item.id === account.id)
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= list.length) return
+    const ordered = [...list]
+    const [moved] = ordered.splice(index, 1)
+    ordered.splice(target, 0, moved)
+    return action(`move:${account.id}`, provider, () =>
+      hub(ctx, "account.reorder", { provider, orderedIds: ordered.map((item) => item.id) }),
+    )
+  }
+
   const deleteAccount = (account: Account) => {
     if (!confirm(`删除账号 ${account.nickname ?? account.id}？凭据会一起清除。`)) return
     return action(`delete:${account.id}`, account.provider, () => hub(ctx, "account.delete", { accountId: account.id }))
@@ -336,6 +349,20 @@ function AccountsTab() {
                             </Show>
                           </div>
                           <div class="ph-account-actions">
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={list().indexOf(account) === 0}
+                              onClick={() => void moveAccount(provider, account, -1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={list().indexOf(account) === list().length - 1}
+                              onClick={() => void moveAccount(provider, account, 1)}
+                            >
+                              ↓
+                            </button>
                             <button
                               class="ph-btn ph-btn-sm"
                               disabled={busy() === `account:${account.id}`}

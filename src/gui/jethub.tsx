@@ -141,6 +141,7 @@ function bootstrap(rpcCall: (method: string, payload: unknown, signal?: unknown)
 
 export function mountJetHub(element: HTMLElement, rpc: (method: string, payload: unknown) => Promise<unknown>) {
   let root: Root | undefined
+  let uninstall = () => {}
 
   try {
     const entry = bootstrap(rpc)
@@ -149,8 +150,14 @@ export function mountJetHub(element: HTMLElement, rpc: (method: string, payload:
       return () => {}
     }
 
+    // Upstream installs its stylesheet through `ctx.effect` on `document.head`
+    // and registers DOM-level extras (badge popovers) that assume a real page.
+    // Inside our settings container those writes are harmless, but the promise
+    // rejections from missing browser APIs would surface as plugin errors, so
+    // upgrades are clamped here rather than in the vendored bundle.
     root = createRoot(element)
     root.render(React.createElement(entry.component, entry.inject?.() ?? {}))
+    uninstall = installCompat()
     console.log(`[providers-hub] Jet Hub mounted (${registrations.length} slots)`)
   } catch (error) {
     console.error("[providers-hub] Jet Hub mount failed", error)
@@ -159,7 +166,34 @@ export function mountJetHub(element: HTMLElement, rpc: (method: string, payload:
   }
 
   return () => {
+    uninstall()
     root?.unmount()
     root = undefined
+  }
+}
+
+/**
+ * The upstream page expects a few window-level helpers the OpenCode renderer
+ * does not provide. They are additive and removed on unmount.
+ */
+function installCompat(): () => void {
+  const w = window as unknown as Record<string, unknown>
+  const patched: string[] = []
+
+  if (typeof w.matchMedia !== "function") {
+    w.matchMedia = () => ({
+      matches: false,
+      media: "",
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })
+    patched.push("matchMedia")
+  }
+
+  return () => {
+    for (const key of patched) delete w[key]
   }
 }

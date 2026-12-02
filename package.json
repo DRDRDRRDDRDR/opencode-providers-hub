@@ -1,6 +1,6 @@
 {
   "name": "opencode-providers-hub",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -23,7 +23,8 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "typecheck": "tsc --noEmit",
-    "probe": "bun run scripts/probe.ts"
+    "probe": "bun run scripts/probe.ts",
+    "verify": "bun run scripts/verify-jethub.ts && bun run scripts/verify-pages.ts"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
@@ -45,6 +46,7 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "electron": "^45.0.0",
+    "happy-dom": "^21.0.4",
     "solid-js": "^1.9.0",
     "typescript": "^5.9.0",
     "vite": "^8.0.0",

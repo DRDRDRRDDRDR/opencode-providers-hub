@@ -282,6 +282,8 @@ export default Plugin.define({
     const source = {
       key: readKey() ?? "",
       wire: Array.isArray(cached) ? cached : ([] as WireModel[]),
+      // Largest snapshot seen this run; only a bigger inventory may overwrite it.
+      cached: Array.isArray(cached) ? cached : ([] as WireModel[]),
     }
 
     await ctx.provider.transform((editor) => {
@@ -303,10 +305,19 @@ export default Plugin.define({
 
     const publish = async (key: string, wire: WireModel[]) => {
       source.key = key
-      source.wire = wire
+      // The gateway fills its catalog lazily: on a cold start the aggregator
+      // advertises one model and only later expands to the full list. A smaller
+      // snapshot is a warm-up step, not a truth: keep the larger inventory for
+      // both the registered models and the cache.
+      if (wire.length >= source.cached.length) {
+        source.cached = wire
+        source.wire = wire
+        await ctx.storage.set(CACHE_KEY, wire)
+      } else {
+        source.wire = source.cached
+      }
       await ctx.provider.reload()
-      await ctx.storage.set(CACHE_KEY, wire)
-      log(`registered ${wire.length} models across ${buildProviderGroups(wire).size} providers`)
+      log(`registered ${source.wire.length} models across ${buildProviderGroups(source.wire).size} providers`)
     }
 
     const startHost = (): HubHost => {
@@ -354,7 +365,13 @@ export default Plugin.define({
       await sleep(1000)
       slot.__providersHub!.host.plugin(Hub as never, {} as never)
 
-      for (let attempt = 0; attempt < 40; attempt++) {
+      // The gateway advertises its catalog progressively: the aggregator starts
+      // with a single entry and expands once each channel's catalog loads. Poll
+      // until the inventory stops growing, then publish that settled snapshot.
+      let stable = 0
+      let lastCount = -1
+
+      for (let attempt = 0; attempt < 120; attempt++) {
         await sleep(500)
         const key = readKey()
         if (!key) continue
@@ -363,12 +380,18 @@ export default Plugin.define({
           if (models.length === 0) continue
           slot.__providersHub!.gatewayKey = key
           await publish(key, models)
-          return
+
+          if (models.length === lastCount) stable++
+          else {
+            stable = 0
+            lastCount = models.length
+          }
+          if (stable >= 4) return
         } catch {
           // gateway is not listening yet
         }
       }
-      log("gateway did not become ready; keeping the cached model list")
+      log("gateway did not settle; keeping the largest snapshot seen")
     }
 
     const storedVision = (await ctx.storage.get(VISION_KEY)) as Partial<VisionSettings> | undefined

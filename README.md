@@ -95,6 +95,18 @@ opencode run -m hub-trae/Doubao-Seed-Code "只回复两个字：你好"
   同类方案还有 [`vision-tool`](https://github.com/farhanic017/vision-tool)（GPL-3.0，自带 OpenCode 集成）
   和 [`Qwen-MM-Plugins`](https://github.com/QwenLM/Qwen-MM-Plugins)（Apache-2.0，官方、支持 OpenCode）。
 
+## 验证
+
+```bash
+bun run verify     # 原版前端：槽位注册 + 真实 DOM 渲染 + 逐个页签点击
+bun run scripts/smoke-full.ts     # 只读 RPC 烟测
+bun run scripts/smoke.ts          # 可回滚写操作烟测
+```
+
+`bun run verify` 会在 happy-dom 里加载 `vendor/jet-hub.js`，对着真实的 hub 渲染整页，
+点开每个页签和渠道行，并统计 RPC 失败与渲染错误。最近一次结果：首屏 461 字符、
+页签全部切换正常（聚合 +2533 / 网关 +3716 / 用量 +8370）、17 个 RPC、0 失败、0 渲染错误。
+
 ## 已知限制
 
 - **登录方式**：面板目前实现「浏览器登录」这一条链路（`account.create` + `login.poll`，自动打开授权页）。

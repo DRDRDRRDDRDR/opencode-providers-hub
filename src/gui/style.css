@@ -301,3 +301,40 @@
   padding: 6px 10px;
   font: inherit;
 }
+
+.ph-notice {
+  background: #14301d;
+  border: 1px solid #2c5c3a;
+  border-radius: 6px;
+  color: #8fe0a6;
+  padding: 8px 10px;
+  word-break: break-all;
+}
+
+.ph-packages {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-weak, #2a2d33);
+  padding-top: 6px;
+}
+
+.ph-package {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 140px 140px;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.ph-textarea {
+  background: #14171b;
+  border: 1px solid var(--border, #30343b);
+  border-radius: 6px;
+  color: var(--text, #e6e8eb);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  min-height: 160px;
+  padding: 8px;
+  resize: vertical;
+  width: 100%;
+}

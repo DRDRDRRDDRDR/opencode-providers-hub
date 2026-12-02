@@ -79,6 +79,7 @@ export function SettingsView(props: { readonly highlight?: string }) {
           ["credits", "积分"],
           ["gateway", "网关"],
           ["models", "模型"],
+          ["backup", "备份"],
         ] as const}>
           {([id, label]) => (
             <button class="ph-tab" data-active={tab() === id} onClick={() => setTab(id)}>
@@ -100,6 +101,9 @@ export function SettingsView(props: { readonly highlight?: string }) {
         </Match>
         <Match when={tab() === "models"}>
           <ModelsTab />
+        </Match>
+        <Match when={tab() === "backup"}>
+          <BackupTab />
         </Match>
       </Switch>
     </div>
@@ -363,29 +367,38 @@ function AccountsTab() {
   )
 }
 
+type BalancePackage = {
+  name: string
+  unit?: string
+  remaining: number
+  total: number
+  deductionEndTime?: number | string
+}
+
+type BalanceAccount = {
+  accountId: string
+  nickname?: string
+  balance?: { total?: number; unit?: string; packages?: BalancePackage[] }
+  error?: string
+  status?: string
+}
+
 function CreditsTab() {
   const ctx = usePlugin<typeof definition>()
   const [order, setOrder] = createSignal<string[]>([])
   const [provider, setProvider] = createSignal<string>()
-  const [credits, setCredits] = createSignal<unknown>()
+  const [accounts, setAccounts] = createSignal<BalanceAccount[]>([])
+  const [notice, setNotice] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string>()
-
-  onMount(async () => {
-    try {
-      const next = (await hub(ctx, "provider.getOrder")) as { order: string[] }
-      setOrder(next.order)
-      setProvider(next.order[0])
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
-  })
 
   const load = async (id: string) => {
     setBusy(true)
     setError(undefined)
+    setNotice(undefined)
     try {
-      setCredits(await hub(ctx, "credits.status", { provider: id }))
+      const value = (await hub(ctx, "credits.balances", { provider: id, force: true })) as { accounts: BalanceAccount[] }
+      setAccounts(value.accounts ?? [])
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -393,11 +406,164 @@ function CreditsTab() {
     }
   }
 
+  onMount(async () => {
+    try {
+      const next = (await hub(ctx, "provider.getOrder")) as { order: string[] }
+      setOrder(next.order)
+      setProvider(next.order[0])
+      if (next.order[0]) await load(next.order[0])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  })
+
   const claim = async () => {
     setBusy(true)
     setError(undefined)
+    setNotice(undefined)
     try {
-      setCredits(await hub(ctx, "credits.claimAll"))
+      const result = (await hub(ctx, "credits.claimAll")) as unknown
+      setNotice(`领取完成：${JSON.stringify(result).slice(0, 300)}`)
+      if (provider()) await load(provider()!)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const expiry = (value: number | string | undefined) => {
+    if (!value) return ""
+    const time = typeof value === "number" ? value : Date.parse(value)
+    return time && !Number.isNaN(time) ? formatRelative(time) : ""
+  }
+
+  return (
+    <div class="ph-section">
+      <div class="ph-toolbar">
+        <select
+          class="ph-select"
+          value={provider()}
+          onChange={(event) => {
+            setProvider(event.currentTarget.value)
+            void load(event.currentTarget.value)
+          }}
+        >
+          <For each={order()}>{(id) => <option value={id}>{providerName(id)}</option>}</For>
+        </select>
+        <button class="ph-btn" disabled={busy() || !provider()} onClick={() => provider() && void load(provider()!)}>
+          刷新积分
+        </button>
+        <button class="ph-btn" disabled={busy()} onClick={() => void claim()}>
+          全部领取 / 签到
+        </button>
+      </div>
+
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+      <Show when={notice()}>
+        <div class="ph-notice">{notice()}</div>
+      </Show>
+
+      <For each={accounts()}>
+        {(account) => (
+          <div class="ph-panel">
+            <div class="ph-row">
+              <span>{account.nickname ?? account.accountId}</span>
+              <strong>{account.balance?.total !== undefined ? `${Math.round(account.balance.total)} 积分` : "—"}</strong>
+            </div>
+            <Show when={account.error}>
+              <div class="ph-error">{account.error}</div>
+            </Show>
+            <Show when={(account.balance?.packages?.length ?? 0) > 0}>
+              <div class="ph-packages">
+                <For each={(account.balance?.packages ?? []).slice(0, 6)}>
+                  {(item) => (
+                    <div class="ph-package">
+                      <span>{item.name}</span>
+                      <span class="ph-muted">
+                        {Math.round(item.remaining)} / {Math.round(item.total)} {item.unit ?? ""}
+                      </span>
+                      <span class="ph-muted">{expiry(item.deductionEndTime)}</span>
+                    </div>
+                  )}
+                </For>
+                <Show when={(account.balance?.packages?.length ?? 0) > 6}>
+                  <p class="ph-muted">还有 {(account.balance?.packages?.length ?? 0) - 6} 个套餐…</p>
+                </Show>
+              </div>
+            </Show>
+          </div>
+        )}
+      </For>
+
+      <Show when={!busy() && accounts().length === 0 && !error()}>
+        <p class="ph-muted">这个渠道没有可查询的积分账号。</p>
+      </Show>
+    </div>
+  )
+}
+
+function BackupTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [status, setStatus] = createSignal<{ accounts: number; withoutExpiry: number }>()
+  const [text, setText] = createSignal("")
+  const [mode, setMode] = createSignal<"merge" | "replace">("merge")
+  const [busy, setBusy] = createSignal(false)
+  const [notice, setNotice] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+
+  const load = async () => {
+    try {
+      setStatus((await hub(ctx, "backup.status")) as { accounts: number; withoutExpiry: number })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void load())
+
+  const exportBackup = async () => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const value = (await hub(ctx, "backup.export")) as { payload: unknown; warnings?: string[] }
+      const saved = await ctx.system.save({
+        name: `jet-hub-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        content: JSON.stringify(value.payload, null, 2),
+      })
+      setNotice(
+        saved
+          ? `已导出 ${status()?.accounts ?? "?"} 个账号${value.warnings?.length ? `，${value.warnings.length} 条提醒` : ""}。`
+          : "已取消保存。",
+      )
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const importBackup = async () => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const payload = JSON.parse(text()) as unknown
+      const result = (await hub(ctx, "backup.import", { payload, mode: mode() })) as {
+        credentialsImported: number
+        accountsImported: number
+        accountsSkipped?: unknown[]
+      }
+      setNotice(
+        `已导入 ${result.accountsImported} 个账号、${result.credentialsImported} 条凭据${
+          result.accountsSkipped?.length ? `，跳过 ${result.accountsSkipped.length} 个已存在账号` : ""
+        }。`,
+      )
+      setText("")
+      await load()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -407,25 +573,50 @@ function CreditsTab() {
 
   return (
     <div class="ph-section">
-      <div class="ph-toolbar">
-        <select class="ph-select" value={provider()} onChange={(event) => setProvider(event.currentTarget.value)}>
-          <For each={order()}>{(id) => <option value={id}>{providerName(id)}</option>}</For>
-        </select>
-        <button class="ph-btn" disabled={busy()} onClick={() => provider() && void load(provider()!)}>
-          查询积分
-        </button>
-        <button class="ph-btn" disabled={busy()} onClick={() => void claim()}>
-          一键领取 / 签到
-        </button>
-      </div>
-
       <Show when={error()}>
         <div class="ph-error">{error()}</div>
       </Show>
-
-      <Show when={credits()} fallback={<p class="ph-muted">选择渠道后点「查询积分」。</p>}>
-        <pre class="ph-json">{JSON.stringify(credits(), null, 2)}</pre>
+      <Show when={notice()}>
+        <div class="ph-notice">{notice()}</div>
       </Show>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>账号总数</span>
+          <strong>{status()?.accounts ?? "—"}</strong>
+        </div>
+        <div class="ph-row">
+          <span>无过期时间</span>
+          <strong>{status()?.withoutExpiry ?? "—"}</strong>
+        </div>
+        <div class="ph-row">
+          <span>导出</span>
+          <button class="ph-btn ph-btn-sm" disabled={busy()} onClick={() => void exportBackup()}>
+            导出全部账号与凭据
+          </button>
+        </div>
+      </div>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>导入方式</span>
+          <select class="ph-select" value={mode()} onChange={(event) => setMode(event.currentTarget.value as "merge" | "replace")}>
+            <option value="merge">合并（跳过已存在）</option>
+            <option value="replace">覆盖</option>
+          </select>
+        </div>
+        <textarea
+          class="ph-textarea"
+          placeholder="把导出的 JSON 粘贴到这里"
+          value={text()}
+          onInput={(event) => setText(event.currentTarget.value)}
+        />
+        <div class="ph-modal-footer">
+          <button class="ph-btn" disabled={busy() || text().trim().length === 0} onClick={() => void importBackup()}>
+            导入
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

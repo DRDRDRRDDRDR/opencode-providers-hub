@@ -65,6 +65,10 @@ export const ProvidersHubRpc = Rpc.define({
       input: object({}),
       output: object({ models: { type: "array", items: { type: "object", additionalProperties: true } } }, ["models"]),
     },
+    readFile: {
+      input: object({ path: { type: "string" } }, ["path"]),
+      output: object({ text: { type: "string" } }, ["text"]),
+    },
   },
   events: {},
 })

@@ -3,6 +3,7 @@ import * as ReactDOM from "react-dom"
 import { createRoot, type Root } from "react-dom/client"
 import vendor from "../../vendor/jet-hub.js?raw"
 import * as primitives from "./primitives.ts"
+import { installFilePicker } from "./jethub-install.ts"
 
 /**
  * Compatibility host for the vendored Jet Hub client.
@@ -139,7 +140,12 @@ function bootstrap(rpcCall: (method: string, payload: unknown, signal?: unknown)
   )
 }
 
-export function mountJetHub(element: HTMLElement, rpc: (method: string, payload: unknown) => Promise<unknown>) {
+export function mountJetHub(
+  element: HTMLElement,
+  rpc: (method: string, payload: unknown) => Promise<unknown>,
+  picker?: { pick(options?: { extensions?: readonly string[]; title?: string }): Promise<readonly string[]> },
+  readText?: (path: string) => Promise<string>,
+) {
   let root: Root | undefined
   let uninstall = () => {}
 
@@ -150,14 +156,10 @@ export function mountJetHub(element: HTMLElement, rpc: (method: string, payload:
       return () => {}
     }
 
-    // Upstream installs its stylesheet through `ctx.effect` on `document.head`
-    // and registers DOM-level extras (badge popovers) that assume a real page.
-    // Inside our settings container those writes are harmless, but the promise
-    // rejections from missing browser APIs would surface as plugin errors, so
-    // upgrades are clamped here rather than in the vendored bundle.
     root = createRoot(element)
     root.render(React.createElement(entry.component, entry.inject?.() ?? {}))
     uninstall = installCompat()
+    if (picker && readText) uninstall = chainUninstall(uninstall, installFilePicker(picker, readText))
     console.log(`[providers-hub] Jet Hub mounted (${registrations.length} slots)`)
   } catch (error) {
     console.error("[providers-hub] Jet Hub mount failed", error)
@@ -169,6 +171,13 @@ export function mountJetHub(element: HTMLElement, rpc: (method: string, payload:
     uninstall()
     root?.unmount()
     root = undefined
+  }
+}
+
+function chainUninstall(a: () => void, b: () => void): () => void {
+  return () => {
+    a()
+    b()
   }
 }
 

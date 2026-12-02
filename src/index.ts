@@ -442,6 +442,14 @@ export default Plugin.define({
             .map((model) => ({ id: model.id, name: model.name ?? model.id, provider: model.owned_by ?? "" })),
         }
       },
+      // The renderer cannot read a picked path; the host can. Used by the
+      // backup importer after the native picker returns a file.
+      readFile: async (raw) => {
+        const input = raw as { path: string }
+        const text = readFileSync(input.path, "utf8")
+        if (text.length > 32 * 1024 * 1024) throw new Error("文件超过 32MB，不是有效的 Jet Hub 备份")
+        return { text }
+      },
     })
 
     void mountHub().catch((error: unknown) => log(`boot failed: ${String(error)}`))

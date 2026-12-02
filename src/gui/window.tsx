@@ -1,12 +1,16 @@
 import { Command, SettingsPage, Style, type Plugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
 import { SettingsView } from "./settings"
+import { registerStatusStrip } from "./pill.tsx"
+import { hubTheme } from "./hub-theme.ts"
 import css from "./style.css?inline"
 
 // Runs in every desktop window. Register contributions only; data loads inside
 // the view so window startup stays light.
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(Style, css)
+  ctx.add(Style, hubTheme)
+  registerStatusStrip(ctx)
 
   const open = () => ctx.layout.settings(ctx.id)
 

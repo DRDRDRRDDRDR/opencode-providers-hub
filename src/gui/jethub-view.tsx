@@ -19,13 +19,25 @@ export function JetHubView() {
     if (!host) return
 
     const rpc = ctx.client.rpc(ProvidersHubRpc)
-    const dispose = mountJetHub(host, async (method, payload) => {
-      const response = (await rpc.call({
-        method,
-        payload: (payload ?? {}) as Record<string, unknown>,
-      })) as { result?: { result?: unknown } }
-      return response?.result?.result
-    })
+    const readFile = async (path: string): Promise<string> => {
+      const response = (await rpc.readFile({ path })) as { result?: { text?: string }; text?: string }
+      const text = response?.result?.text ?? response?.text
+      if (typeof text !== "string") throw new Error("读取备份文件失败")
+      return text
+    }
+
+    const dispose = mountJetHub(
+      host,
+      async (method, payload) => {
+        const response = (await rpc.call({
+          method,
+          payload: (payload ?? {}) as Record<string, unknown>,
+        })) as { result?: { result?: unknown } }
+        return response?.result?.result
+      },
+      ctx.desktop,
+      readFile,
+    )
 
     onCleanup(dispose)
   })

@@ -98,7 +98,7 @@ opencode run -m hub-trae/Doubao-Seed-Code "只回复两个字：你好"
 ## 验证
 
 ```bash
-bun run verify     # 原版前端：槽位注册 + 真实 DOM 渲染 + 逐个页签点击
+bun run verify     # 原版前端：槽位注册 + 真实 DOM 渲染 + 逐页签点击 + 备份导入链路
 bun run scripts/smoke-full.ts     # 只读 RPC 烟测
 bun run scripts/smoke.ts          # 可回滚写操作烟测
 ```
@@ -106,6 +106,18 @@ bun run scripts/smoke.ts          # 可回滚写操作烟测
 `bun run verify` 会在 happy-dom 里加载 `vendor/jet-hub.js`，对着真实的 hub 渲染整页，
 点开每个页签和渠道行，并统计 RPC 失败与渲染错误。最近一次结果：首屏 461 字符、
 页签全部切换正常（聚合 +2533 / 网关 +3716 / 用量 +8370）、17 个 RPC、0 失败、0 渲染错误。
+
+`verify-import-ui.ts` 单独覆盖备份导入：定位到设置里的「备份」页，点击「恢复」，
+断言宿主的原生文件选择器被调用、文件读回、上游弹出导入对话框。
+
+## 与 DSH 的差异
+
+| 位置 | DSH | 这里 |
+| --- | --- | --- |
+| 面板 | `settings.section` / 侧栏 | OpenCode 设置页 |
+| 额度徽标 | `conversation.input.right` 插槽 | `Slot @ window.bottom` 底部状态条 |
+| 原生文件选择 | `<input type="file">.click()` | `ctx.desktop.pick` + `readFile` RPC |
+| 样式 token | `--dsw-alias-*` | `hub-theme.ts` 映射到 OpenCode 变量 |
 
 ## 已知限制
 

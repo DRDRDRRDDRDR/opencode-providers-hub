@@ -14,11 +14,11 @@ credential, and expose the hub's model routes as a normal OpenCode provider.
    `dsh-credentials-local`、`dsh-llm`、`dsh-commands`）和 hub 插件本身。账号池、令牌静默续期、
    积分逻辑全部沿用原实现，没有重写。
 3. **接入 OpenCode**：hub 会在本机启动一个 OpenAI 兼容网关（默认 `127.0.0.1:18736`）。
-   插件把网关注册成 OpenCode provider `providers-hub`，网关 `/v1/models` 返回多少模型，
-   OpenCode 的模型列表里就有多少。迁移时会把网关的「允许局域网访问」强制关掉，只监听回环地址。
-   模型清单会缓存到插件存储，OpenCode 启动时先按缓存注册，网关就绪后再刷新，所以不会出现
-   「启动后一段时间内没有模型」。
-   - 每个路由使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
+   插件按上游渠道把网关模型拆成多个 OpenCode provider（`hub-codearts`、`hub-trae`、`hub-qoder` …），
+   模型选择器里就是按提供商分组的样子，和 DSH 原面板一致。迁移时会把网关的「允许局域网访问」
+   强制关掉，只监听回环地址。模型清单会缓存到插件存储，OpenCode 启动时先按缓存注册，网关就绪后
+   再刷新，所以不会出现「启动后一段时间内没有模型」。
+   - 每个模型使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
 4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
    新进程重新拉起。
 5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型」四页。账号页按渠道列出
@@ -71,8 +71,8 @@ bun install
 ## 验证
 
 ```bash
-opencode models | grep providers-hub      # 列出路由
-opencode run -m providers-hub/trae/Doubao-Seed-Code "只回复两个字：你好"
+opencode models | grep ^hub-      # 按渠道列出的模型
+opencode run -m hub-trae/Doubao-Seed-Code "只回复两个字：你好"
 ```
 
 `scripts/probe.ts` 可以脱离 OpenCode 单独启动 hub，检查 provider 路由数量；
@@ -88,8 +88,8 @@ opencode run -m providers-hub/trae/Doubao-Seed-Code "只回复两个字：你好
 - **高级页面未搬**：备份/恢复、网络设置、用量账本、模型目录同步等 Jet Hub 子页暂未实现；
   账号池、积分、网关、模型这四块核心能力已可用。
 - **没有 Jet Hub 的完整面板**：本插件提供的是自建管理面板，不是原 DSH UI 的逐像素复刻。
-- **单一网关**：固定端口、固定 `providers-hub` provider ID。同一台机器多个 OpenCode
-  location 会共享第一个实例的网关。
+- **单一网关**：固定端口（`18736`）。同一台机器多个 OpenCode location 会共享第一个实例的网关；
+  每个渠道的 provider ID 固定为 `hub-<渠道>`。
 - 依赖 `dsh-codearts-auth@2.21.261109`（与 DSH 上运行版本一致，保证数据格式兼容）。
   上游已改名 `dsh-providers-hub`，后续可按需升级。
 

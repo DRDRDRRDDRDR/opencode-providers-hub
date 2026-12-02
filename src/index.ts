@@ -30,7 +30,6 @@ const HOME_DIR = path.join(homedir(), ".config", "opencode", "providers-hub")
 const DSH_DIR = path.join(homedir(), ".dsh")
 const GATEWAY_PORT = process.env.PROVIDERS_HUB_PORT ?? "18736"
 const GATEWAY_URL = `http://127.0.0.1:${GATEWAY_PORT}/v1`
-const PROVIDER_ID = "providers-hub"
 const PACKAGE = "@opencode/ai/providers/openai-compatible"
 const HUB_ROUTE = "/api/jet-hub"
 const HUB_ENDPOINT = "jet-hub"
@@ -39,8 +38,44 @@ const CACHE_KEY = "models.v1"
 type WireModel = {
   id: string
   name?: string
+  owned_by?: string
   context_window?: number
   input?: string[]
+}
+
+const PROVIDER_NAMES: Record<string, string> = {
+  codearts: "CodeArts",
+  buddy: "CodeBuddy",
+  workbuddy: "WorkBuddy",
+  lobsterai: "LobsterAI",
+  qoder: "Qoder",
+  qodercn: "Qoder 中国版",
+  trae: "TRAE",
+  loomy: "Loomy",
+  raccoon: "Raccoon",
+  minimax: "MiniMax",
+  minimaxintl: "MiniMax 国际版",
+  zcode: "ZCode",
+  officeace: "OfficeAce",
+  cline: "Cline",
+  gemini: "Gemini",
+  accio: "Accio",
+  aggregate: "聚合路由",
+  "jet-hub-auto": "自动选号",
+  opencode: "OpenCode",
+  magicrew: "超级麦吉",
+  magicrewintl: "MagiCrew 国际版",
+  astudio: "AstronStudio",
+  codely: "Codely",
+  autoclaw: "AutoClaw",
+  autoclawintl: "AutoClaw 国际版",
+  modelscope: "ModelScope",
+  qiniu: "七牛云",
+  monkeycode: "MonkeyCode",
+  monkeycodeintl: "MonkeyCode 国际版",
+  baizhi: "百智",
+  marvis: "Marvis",
+  today: "Today",
 }
 
 type HubRoute = {
@@ -134,28 +169,50 @@ async function callHub(method: string, payload: unknown): Promise<unknown> {
 }
 
 /**
- * Build one model definition per hub route.
+ * Group the hub's models by upstream provider, the way DSH lists them.
  *
- * `Model.Info.default` supplies every required field with neutral values. Do not
- * copy a model from another provider: its `family` would be shared by every
- * route, and the picker groups models by family (one row for the whole hub).
+ * Each route becomes its own OpenCode provider (`hub-<route>`), so the picker
+ * shows a provider group per channel instead of one flat list. The provider ID
+ * is prefixed to avoid colliding with built-in providers such as `opencode`.
  */
-function buildModels(providerID: Provider.ID, wire: WireModel[]): Model.Info[] {
-  const used = new Map<string, number>()
+function buildProviderGroups(wire: WireModel[]): Map<string, WireModel[]> {
+  const groups = new Map<string, WireModel[]>()
 
-  return wire.map((item) => {
-    const base = Model.Info.default(providerID, Model.ID.make(item.id))
-    const seen = used.get(item.id) ?? 0
-    used.set(item.id, seen + 1)
+  for (const item of wire) {
+    const slash = item.id.indexOf("/")
+    const route = item.owned_by ?? (slash > 0 ? item.id.slice(0, slash) : "hub")
+    const list = groups.get(route) ?? []
+    list.push(item)
+    groups.set(route, list)
+  }
 
-    return {
+  return groups
+}
+
+function buildModels(providerID: Provider.ID, route: string, wire: WireModel[]): Model.Info[] {
+  const used = new Set<string>()
+  const models: Model.Info[] = []
+
+  for (const item of wire) {
+    const prefix = `${route}/`
+    const localID = item.id.startsWith(prefix) ? item.id.slice(prefix.length) : item.id
+    let id = localID
+    let suffix = 2
+    while (used.has(id)) id = `${localID} (${suffix++})`
+    used.add(id)
+
+    const base = Model.Info.default(providerID, Model.ID.make(id))
+
+    models.push({
       ...base,
-      name: seen === 0 ? (item.name ?? item.id) : `${item.name ?? item.id} (#${seen + 1})`,
+      // `modelID` is what the gateway receives; `id` only has to be unique in
+      // this provider.
+      modelID: Model.ID.make(item.id),
+      name: item.name ?? localID,
       package: PACKAGE,
       settings: {},
-      // The picker groups models by family and drops entries without one.
-      // A per-route family keeps every route visible as its own row.
-      family: Model.Family.make(item.id),
+      // The picker groups by family and hides entries without one.
+      family: Model.Family.make(id),
       capabilities: {
         ...base.capabilities,
         tools: true,
@@ -166,8 +223,10 @@ function buildModels(providerID: Provider.ID, wire: WireModel[]): Model.Info[] {
         ...base.limit,
         ...(item.context_window ? { context: item.context_window } : {}),
       },
-    }
-  })
+    })
+  }
+
+  return models
 }
 
 export default Plugin.define({
@@ -178,8 +237,6 @@ export default Plugin.define({
     migrateHome(log)
     process.env.DSH_HOME = HOME_DIR
     process.env.DSH_OPENAI_GATEWAY_PORT = GATEWAY_PORT
-
-    const providerID = Provider.ID.make(PROVIDER_ID)
 
     // Register from the previous run's inventory immediately, so the model
     // picker is populated from the first render; the live gateway list replaces
@@ -192,16 +249,19 @@ export default Plugin.define({
 
     await ctx.provider.transform((editor) => {
       if (source.wire.length === 0) return
-      editor.add({
-        info: {
-          ...Provider.Info.empty(providerID),
-          name: "Providers Hub",
-          activation: "enabled",
-          package: PACKAGE,
-          settings: { baseURL: GATEWAY_URL, apiKey: source.key },
-        },
-        models: buildModels(providerID, source.wire),
-      })
+      for (const [route, list] of buildProviderGroups(source.wire)) {
+        const providerID = Provider.ID.make(`hub-${route}`)
+        editor.add({
+          info: {
+            ...Provider.Info.empty(providerID),
+            name: PROVIDER_NAMES[route] ?? route,
+            activation: "enabled",
+            package: PACKAGE,
+            settings: { baseURL: GATEWAY_URL, apiKey: source.key },
+          },
+          models: buildModels(providerID, route, list),
+        })
+      }
     })
 
     const publish = async (key: string, wire: WireModel[]) => {
@@ -209,7 +269,7 @@ export default Plugin.define({
       source.wire = wire
       await ctx.provider.reload()
       await ctx.storage.set(CACHE_KEY, wire)
-      log(`registered ${wire.length} models`)
+      log(`registered ${wire.length} models across ${buildProviderGroups(wire).size} providers`)
     }
 
     const startHost = (): HubHost => {

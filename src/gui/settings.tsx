@@ -3,6 +3,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
 import { formatRelative, formatTime, hub } from "./client.ts"
 import { ProvidersHubRpc } from "../rpc.ts"
+import { JetHubView } from "./jethub-view.tsx"
 
 type ProviderStatus = {
   models: { total: number; disabled: number }
@@ -62,25 +63,58 @@ const providerName = (id: string) => PROVIDER_NAMES[id] ?? id
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 export function SettingsView(props: { readonly highlight?: string }) {
-  const ctx = usePlugin<typeof definition>()
-  const [tab, setTab] = createSignal(props.highlight ?? "accounts")
+  const [tab, setTab] = createSignal(props.highlight ?? "jethub")
 
   return (
     <div class="ph-root">
       <header class="ph-header">
         <div>
           <h2>Providers Hub</h2>
-          <p>DSH 账号池、网关与模型管理，数据来自迁移后的本地副本。</p>
+          <p>原版 Jet Hub 界面；识图为 OpenCode 侧补充。</p>
         </div>
       </header>
 
+      <nav class="ph-tabs">
+        <For each={[
+          ["jethub", "Jet Hub"],
+          ["vision", "识图"],
+          ["accounts", "账号（兼容视图）"],
+        ] as const}>
+          {([id, label]) => (
+            <button class="ph-tab" data-active={tab() === id} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          )}
+        </For>
+      </nav>
+
+      <Switch>
+        <Match when={tab() === "jethub"}>
+          <JetHubView />
+        </Match>
+        <Match when={tab() === "vision"}>
+          <VisionTab />
+        </Match>
+        <Match when={tab() === "accounts"}>
+          <LegacyTab />
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+/** Secondary view kept for quick account checks when the upstream page is loading. */
+function LegacyTab() {
+  const [tab, setTab] = createSignal("accounts")
+
+  return (
+    <div class="ph-root">
       <nav class="ph-tabs">
         <For each={[
           ["accounts", "账号"],
           ["credits", "积分"],
           ["gateway", "网关"],
           ["models", "模型"],
-          ["vision", "识图"],
           ["aggregate", "聚合"],
           ["more", "更多"],
           ["backup", "备份"],
@@ -105,9 +139,6 @@ export function SettingsView(props: { readonly highlight?: string }) {
         </Match>
         <Match when={tab() === "models"}>
           <ModelsTab />
-        </Match>
-        <Match when={tab() === "vision"}>
-          <VisionTab />
         </Match>
         <Match when={tab() === "aggregate"}>
           <AggregateTab />

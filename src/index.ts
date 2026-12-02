@@ -5,7 +5,7 @@ import LocalCredentials from "@deepseek-ai/dsh-credentials-local"
 import Llm from "@deepseek-ai/dsh-llm"
 import Commands from "@deepseek-ai/dsh-commands"
 import Attachments from "@deepseek-ai/dsh-attachment-local"
-import * as Hub from "dsh-codearts-auth"
+import * as Hub from "dsh-providers-hub"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { homedir } from "node:os"
@@ -103,7 +103,24 @@ type HubRoute = {
 type HubHost = {
   host: Context
   routes: Map<string, HubRoute>
+  version: string
   gatewayKey?: string
+}
+
+/**
+ * The hub host owns the gateway listener and account refreshers, so it cannot
+ * be reloaded in place: killing the listener from inside the old host is not
+ * possible after the new code takes over. Record which package version built
+ * it so an upgrade is detected instead of silently serving the old methods.
+ */
+function hubVersion(): string {
+  try {
+    const require = createRequire(import.meta.url)
+    const pkg = require("dsh-providers-hub/package.json") as { version?: string }
+    return pkg.version ?? "unknown"
+  } catch {
+    return "unknown"
+  }
 }
 
 // Plugin reloads re-import this module, but the server process keeps globals.
@@ -206,23 +223,27 @@ function buildProviderGroups(wire: WireModel[]): Map<string, WireModel[]> {
 }
 
 function buildModels(providerID: Provider.ID, route: string, wire: WireModel[]): Model.Info[] {
+  // OpenCode keys models by id across all providers, so ids must be globally
+  // unique. Channels and the aggregator publish the same short names
+  // (`glm-5-3` etc.); without the route prefix the aggregator's copy is
+  // overwritten and its group collapses to the single `auto` entry.
+  const prefix = `${route}-`
   const used = new Set<string>()
   const models: Model.Info[] = []
 
   for (const item of wire) {
-    const prefix = `${route}/`
-    const localID = item.id.startsWith(prefix) ? item.id.slice(prefix.length) : item.id
-    let id = localID
+    const slash = item.id.indexOf("/")
+    const localID = slash > 0 ? item.id.slice(slash + 1) : item.id
+    let id = `${prefix}${localID}`
     let suffix = 2
-    while (used.has(id)) id = `${localID} (${suffix++})`
+    while (used.has(id)) id = `${prefix}${localID}-${suffix++}`
     used.add(id)
 
     const base = Model.Info.default(providerID, Model.ID.make(id))
 
     models.push({
       ...base,
-      // `modelID` is what the gateway receives; `id` only has to be unique in
-      // this provider.
+      // `modelID` is what the gateway receives; `id` is only the picker key.
       modelID: Model.ID.make(item.id),
       name: item.name ?? localID,
       package: PACKAGE,
@@ -306,14 +327,14 @@ export default Plugin.define({
       host.plugin(Llm as never, {} as never)
       host.plugin(Commands as never, {} as never)
 
-      const state: HubHost = { host, routes }
+      const state: HubHost = { host, routes, version: hubVersion() }
       slot.__providersHub = state
       return state
     }
 
     const mountHub = async () => {
       const existing = slot.__providersHub
-      if (existing) {
+      if (existing && existing.version === hubVersion()) {
         try {
           const key = readKey()
           if (key) {

@@ -1,6 +1,6 @@
 {
   "name": "opencode-providers-hub",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -35,7 +35,8 @@
     "@deepseek-ai/dsh-llm": "0.2.1-rc.5",
     "@deepseek-ai/schemastery": "^3.19.0",
     "@opencode/plugin": "^2.4.3",
-    "dsh-codearts-auth": "2.21.261109"
+    "dsh-codearts-auth": "2.21.261109",
+    "luma-mcp": "^1.7.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

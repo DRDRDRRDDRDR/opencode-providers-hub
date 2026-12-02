@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "sol
 import { usePlugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
 import { formatRelative, formatTime, hub } from "./client.ts"
+import { ProvidersHubRpc } from "../rpc.ts"
 
 type ProviderStatus = {
   models: { total: number; disabled: number }
@@ -79,6 +80,7 @@ export function SettingsView(props: { readonly highlight?: string }) {
           ["credits", "积分"],
           ["gateway", "网关"],
           ["models", "模型"],
+          ["vision", "识图"],
           ["aggregate", "聚合"],
           ["more", "更多"],
           ["backup", "备份"],
@@ -103,6 +105,9 @@ export function SettingsView(props: { readonly highlight?: string }) {
         </Match>
         <Match when={tab() === "models"}>
           <ModelsTab />
+        </Match>
+        <Match when={tab() === "vision"}>
+          <VisionTab />
         </Match>
         <Match when={tab() === "aggregate"}>
           <AggregateTab />
@@ -692,6 +697,110 @@ function BackupTab() {
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+function VisionTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [settings, setSettings] = createSignal<{ enabled: boolean; model: string }>()
+  const [models, setModels] = createSignal<{ id: string; name: string; provider: string }[]>([])
+  const [draft, setDraft] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const [notice, setNotice] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+
+  const load = async () => {
+    setError(undefined)
+    try {
+      const [state, list] = await Promise.all([
+        (ctx.client.rpc(ProvidersHubRpc) as any).visionGet({}) as Promise<{
+          settings: { enabled: boolean; model: string }
+          available: boolean
+        }>,
+        (ctx.client.rpc(ProvidersHubRpc) as any).visionModels({}) as Promise<{
+          models: { id: string; name: string; provider: string }[]
+        }>,
+      ])
+      setSettings(state.settings)
+      setDraft(state.settings.model)
+      setModels(list.models ?? [])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void load())
+
+  const apply = async () => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const result = (await (ctx.client.rpc(ProvidersHubRpc) as any).visionSet({
+        enabled: settings()?.enabled !== false,
+        model: draft(),
+      })) as { settings: { enabled: boolean; model: string } }
+      setSettings(result.settings)
+      setNotice("已应用，识图服务正在重启（几秒钟）。")
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggle = async () => {
+    if (!settings()) return
+    setSettings({ ...settings()!, enabled: !settings()!.enabled })
+    await apply()
+  }
+
+  return (
+    <div class="ph-section">
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+      <Show when={notice()}>
+        <div class="ph-notice">{notice()}</div>
+      </Show>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>当前识图模型</span>
+          <strong>{settings()?.model ?? "—"}</strong>
+          <span class="ph-muted" data-tone={settings()?.enabled ? "ok" : "warn"}>
+            {settings()?.enabled ? "启用" : "停用"}
+          </span>
+        </div>
+        <div class="ph-row">
+          <span>识图服务</span>
+          <button class="ph-btn ph-btn-sm" disabled={busy()} onClick={() => void toggle()}>
+            {settings()?.enabled ? "停用" : "启用"}
+          </button>
+        </div>
+        <div class="ph-row">
+          <span>切换模型</span>
+          <select class="ph-select" value={draft()} onChange={(event) => setDraft(event.currentTarget.value)}>
+            <For each={models()}>
+              {(model) => (
+                <option value={model.id}>
+                  {model.provider ? `${providerName(model.provider)} · ` : ""}
+                  {model.name}
+                </option>
+              )}
+            </For>
+          </select>
+          <button class="ph-btn ph-btn-sm" disabled={busy() || !draft()} onClick={() => void apply()}>
+            应用
+          </button>
+        </div>
+      </div>
+
+      <p class="ph-muted">
+        识图由 luma-mcp 调用本机网关完成，这里列出的是网关里声明支持 image 输入的模型。切换后 MCP
+        服务器会重启，模型列表和工具会在几秒内刷新。
+      </p>
     </div>
   )
 }

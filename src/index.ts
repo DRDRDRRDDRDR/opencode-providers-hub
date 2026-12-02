@@ -7,8 +7,10 @@ import Commands from "@deepseek-ai/dsh-commands"
 import Attachments from "@deepseek-ai/dsh-attachment-local"
 import * as Hub from "dsh-codearts-auth"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { homedir } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { ProvidersHubRpc } from "./rpc.ts"
 
 /**
@@ -35,6 +37,19 @@ const PACKAGE = "@opencode/ai/providers/openai-compatible"
 const HUB_ROUTE = "/api/jet-hub"
 const HUB_ENDPOINT = "jet-hub"
 const CACHE_KEY = "models.v1"
+const VISION_KEY = "vision.v1"
+const VISION_DEFAULT = { enabled: true, model: "buddy/glm-5.3-flash", baseURL: GATEWAY_URL }
+
+type VisionSettings = typeof VISION_DEFAULT
+
+function lumaEntry(): string {
+  const require = createRequire(import.meta.url)
+  try {
+    return require.resolve("luma-mcp")
+  } catch {
+    return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "luma-mcp", "build", "index.js")
+  }
+}
 
 type WireModel = {
   id: string
@@ -335,10 +350,53 @@ export default Plugin.define({
       log("gateway did not become ready; keeping the cached model list")
     }
 
+    const storedVision = (await ctx.storage.get(VISION_KEY)) as Partial<VisionSettings> | undefined
+    const vision: VisionSettings = { ...VISION_DEFAULT, ...(storedVision ?? {}) }
+
+    await ctx.mcp.transform((editor) => {
+      if (!vision.enabled) {
+        editor.remove("vision")
+        return
+      }
+      editor.set("vision", {
+        type: "local",
+        command: [process.env.PROVIDERS_HUB_NODE ?? "node", lumaEntry()],
+        environment: {
+          MODEL_PROVIDER: "custom",
+          CUSTOM_BASE_URL: vision.baseURL,
+          CUSTOM_API_KEY: readKey() ?? "",
+          CUSTOM_MODEL_NAME: vision.model,
+          MAX_TOKENS: "2048",
+        },
+      })
+    })
+
     await ctx.rpc.register(ProvidersHubRpc, {
       call: async (raw) => {
         const input = raw as { method: string; payload?: unknown }
         return { result: (await callHub(input.method, input.payload)) as Record<string, unknown> }
+      },
+      visionGet: async () => ({
+        settings: { ...vision },
+        available: existsSync(lumaEntry()),
+      }),
+      visionSet: async (raw) => {
+        const input = raw as { enabled?: boolean; model?: string }
+        if (typeof input.enabled === "boolean") vision.enabled = input.enabled
+        if (typeof input.model === "string" && input.model.trim()) vision.model = input.model.trim()
+        await ctx.storage.set(VISION_KEY, { enabled: vision.enabled, model: vision.model, baseURL: vision.baseURL })
+        await ctx.mcp.reload()
+        log(`vision model: ${vision.enabled ? vision.model : "disabled"}`)
+        return { settings: { ...vision } }
+      },
+      visionModels: async () => {
+        const key = readKey()
+        const models = key ? await fetchModels(key) : []
+        return {
+          models: models
+            .filter((model) => (model.input ?? []).includes("image"))
+            .map((model) => ({ id: model.id, name: model.name ?? model.id, provider: model.owned_by ?? "" })),
+        }
       },
     })
 

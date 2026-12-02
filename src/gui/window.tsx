@@ -32,6 +32,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
         { id: "credits", title: "积分", keywords: "credits claim checkin" },
         { id: "gateway", title: "网关", keywords: "gateway openai api key" },
         { id: "models", title: "模型", keywords: "model enable disable" },
+        { id: "vision", title: "识图", keywords: "vision image model luma" },
         { id: "aggregate", title: "聚合", keywords: "aggregate expiry rotation" },
         { id: "more", title: "更多", keywords: "checkin ledger native search session balance" },
         { id: "backup", title: "备份", keywords: "backup export import" },

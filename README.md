@@ -21,12 +21,12 @@ credential, and expose the hub's model routes as a normal OpenCode provider.
    - 每个模型使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
 4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
    新进程重新拉起。
-5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 聚合 / 更多 / 备份」七页。
-   账号页按渠道列出账号，支持启用/停用、刷新、测试、删除、浏览器登录新增；积分页显示每个账号的
-   余额与套餐到期；网关页可开关网关与局域网访问、复制 API Key；模型页支持逐条与整批启停、清除失效；
-   聚合页调整轮换方式与候选；更多页管理自动签到、原生搜索、会话余额、入口位置与 Token 用量；
-   备份页导出/导入账号与凭据。面板通过插件 RPC 调用 hub 自己的 `/api/jet-hub` 管理接口，
-   不依赖 DSH 客户端。
+5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 识图 / 聚合 / 更多 / 备份」八页。
+   账号页按渠道列出账号，支持启用/停用、刷新、测试、删除、浏览器登录新增、重测/重置、排序；积分页显示
+   每个账号的余额与套餐到期；网关页可开关网关与局域网访问、复制 API Key；模型页支持逐条与整批
+   启停、清除失效；识图页切换视觉模型并启停识图服务；聚合页调整轮换方式与候选；更多页管理自动签到、
+   原生搜索、会话余额、入口位置与 Token 用量；备份页导出/导入账号与凭据。面板通过插件 RPC 调用
+   hub 自己的 `/api/jet-hub` 管理接口，不依赖 DSH 客户端。
 6. **附件**：随宿主一起挂载 `@deepseek-ai/dsh-attachment-local`，图片会落到
    `~/.config/opencode/providers-hub/attachments`，支持图片的模型（网关目录里 `input` 含
    `image` 的那部分）可以直接接收附件；文本模型配合下面的视觉 MCP 使用。
@@ -87,30 +87,11 @@ opencode run -m hub-trae/Doubao-Seed-Code "只回复两个字：你好"
 
 - **支持图片的模型**（网关 `/v1/models` 里 `input` 含 `image`）可以直接接收 OpenCode 附件。
   插件已挂载 DSH 的附件服务，图片持久化在 `~/.config/opencode/providers-hub/attachments`。
-- **纯文本模型**需要一个视觉桥。推荐 [`luma-mcp`](https://github.com/JochenYang/luma-mcp)（MIT），
-  把它的 `custom` provider 指向本机网关即可复用 hub 里已有的视觉模型：
-
-```jsonc
-{
-  "mcp": {
-    "servers": {
-      "vision": {
-        "type": "local",
-        "command": ["node", "C:/path/to/vision-mcp/node_modules/luma-mcp/build/index.js"],
-        "environment": {
-          "MODEL_PROVIDER": "custom",
-          "CUSTOM_BASE_URL": "http://127.0.0.1:18736/v1",
-          "CUSTOM_API_KEY": "<网关 api-key>",
-          "CUSTOM_MODEL_NAME": "buddy/glm-5.2",
-          "MAX_TOKENS": "2048"
-        }
-      }
-    }
-  }
-}
-```
-
-  然后让文本模型调用 `image_understand`（本地路径 / URL / data URI 都行）。
+- **纯文本模型**需要一个视觉桥。插件内置并托管 [`luma-mcp`](https://github.com/JochenYang/luma-mcp)
+  （MIT），把它的 `custom` provider 指向本机网关，复用 hub 里已有的视觉模型。视觉模型在
+  **设置 → Providers Hub → 识图** 里切换，列表来自网关中声明 `image` 输入的模型（当前 233 个），
+  切换后 MCP 服务会自动重启。默认 `buddy/glm-5.3-flash`。
+  运行需要系统里有 `node`（luma-mcp 的 sharp 依赖不走 Bun）。
   同类方案还有 [`vision-tool`](https://github.com/farhanic017/vision-tool)（GPL-3.0，自带 OpenCode 集成）
   和 [`Qwen-MM-Plugins`](https://github.com/QwenLM/Qwen-MM-Plugins)（Apache-2.0，官方、支持 OpenCode）。
 

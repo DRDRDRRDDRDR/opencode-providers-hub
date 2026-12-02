@@ -79,6 +79,8 @@ export function SettingsView(props: { readonly highlight?: string }) {
           ["credits", "积分"],
           ["gateway", "网关"],
           ["models", "模型"],
+          ["aggregate", "聚合"],
+          ["more", "更多"],
           ["backup", "备份"],
         ] as const}>
           {([id, label]) => (
@@ -101,6 +103,12 @@ export function SettingsView(props: { readonly highlight?: string }) {
         </Match>
         <Match when={tab() === "models"}>
           <ModelsTab />
+        </Match>
+        <Match when={tab() === "aggregate"}>
+          <AggregateTab />
+        </Match>
+        <Match when={tab() === "more"}>
+          <MoreTab />
         </Match>
         <Match when={tab() === "backup"}>
           <BackupTab />
@@ -621,6 +629,258 @@ function BackupTab() {
   )
 }
 
+function AggregateTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [active, setActive] = createSignal<string>()
+  const [mode, setMode] = createSignal<"expiry" | "manual">("expiry")
+  const [order, setOrder] = createSignal<Record<string, number | null>>({})
+  const [busy, setBusy] = createSignal(false)
+  const [notice, setNotice] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+
+  const load = async () => {
+    setError(undefined)
+    try {
+      const [a, e] = await Promise.all([
+        hub(ctx, "aggregate.activeProvider") as Promise<{ provider?: string }>,
+        hub(ctx, "aggregate.expiryOrder") as Promise<{ order?: Record<string, number | null> }>,
+      ])
+      setActive(a.provider)
+      setOrder(e.order ?? {})
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void load())
+
+  const run = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const result = (await fn()) as { orderMode?: string; cleared?: number }
+      if (result?.orderMode) setMode(result.orderMode === "manual" ? "manual" : "expiry")
+      if (typeof result?.cleared === "number") setNotice(`已恢复 ${result.cleared} 个候选为默认参与`)
+      else setNotice(`${label}完成`)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+      <Show when={notice()}>
+        <div class="ph-notice">{notice()}</div>
+      </Show>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>当前渠道</span>
+          <strong>{active() ? providerName(active()!) : "—"}</strong>
+        </div>
+        <div class="ph-row">
+          <span>轮换方式</span>
+          <button
+            class="ph-btn ph-btn-sm"
+            disabled={busy()}
+            onClick={() => void run("切换轮换方式", () => hub(ctx, "aggregate.setOrderMode", { mode: mode() === "manual" ? "expiry" : "manual" }))}
+          >
+            {mode() === "manual" ? "手动顺序" : "临期优先"}
+          </button>
+        </div>
+        <div class="ph-row">
+          <span>恢复默认参与</span>
+          <button class="ph-btn ph-btn-sm" disabled={busy()} onClick={() => void run("恢复", () => hub(ctx, "aggregate.rejectNonExpiring"))}>
+            让无临期积分的候选重新参与
+          </button>
+        </div>
+      </div>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>候选到期时间</span>
+        </div>
+        <For each={Object.entries(order())}>
+          {([provider, value]) => (
+            <div class="ph-package">
+              <span>{providerName(provider)}</span>
+              <span class="ph-muted">{value === -1 ? "不参与" : value ? formatTime(value) : "无临期"}</span>
+              <span />
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  )
+}
+
+function MoreTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [nativeSearch, setNativeSearch] = createSignal<boolean>()
+  const [sessionBalance, setSessionBalance] = createSignal<boolean>()
+  const [checkin, setCheckin] = createSignal<{
+    enabled?: boolean
+    times?: string[]
+    lastResult?: string
+    lastAt?: number
+    nextRunAt?: number
+  }>()
+  const [panelEntry, setPanelEntry] = createSignal<string>()
+  const [ledger, setLedger] = createSignal<{ day: string; total: number }[]>([])
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+
+  const load = async () => {
+    setError(undefined)
+    try {
+      const [ns, sb, ac, pe, th] = await Promise.all([
+        hub(ctx, "nativeSearch.getEnabled") as Promise<{ enabled?: boolean }>,
+        hub(ctx, "sessionBalance.getEnabled") as Promise<{ enabled?: boolean }>,
+        hub(ctx, "usage.autoCheckin") as Promise<{
+          autoCheckin?: { enabled?: boolean; times?: string[]; lastResult?: string; lastAt?: number; nextRunAt?: number }
+        }>,
+        hub(ctx, "panelEntry.get") as Promise<{ entry?: string }>,
+        hub(ctx, "usage.tokenLedgerHistory") as Promise<{ history?: any[] }>,
+      ])
+
+      setNativeSearch(ns.enabled !== false)
+      setSessionBalance(sb.enabled !== false)
+      setCheckin(ac.autoCheckin ?? undefined)
+      setPanelEntry(pe.entry)
+      setLedger(
+        (th.history ?? []).slice(0, 7).map((day: any) => {
+          let total = 0
+          for (const channel of day.channels ?? []) {
+            for (const provider of channel.providers ?? []) {
+              for (const account of provider.accounts ?? []) {
+                for (const model of account.models ?? []) total += model.totalTokens ?? 0
+              }
+            }
+          }
+          return { day: day.day, total }
+        }),
+      )
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void load())
+
+  const toggle = async (fn: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await fn()
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>自动签到</span>
+          <strong data-tone={checkin()?.enabled ? "ok" : "warn"}>{checkin()?.enabled ? "开启" : "关闭"}</strong>
+          <button
+            class="ph-btn ph-btn-sm"
+            disabled={busy()}
+            onClick={() => void toggle(() => hub(ctx, "usage.autoCheckin", { enabled: !checkin()?.enabled }))}
+          >
+            {checkin()?.enabled ? "关闭" : "开启"}
+          </button>
+        </div>
+        <Show when={checkin()?.times?.length}>
+          <div class="ph-row">
+            <span>签到时间</span>
+            <span class="ph-muted">{checkin()!.times!.join(" / ")}</span>
+          </div>
+        </Show>
+        <Show when={checkin()?.nextRunAt}>
+          <div class="ph-row">
+            <span>下次运行</span>
+            <span class="ph-muted">{formatTime(checkin()!.nextRunAt)}</span>
+          </div>
+        </Show>
+        <Show when={checkin()?.lastResult}>
+          <div class="ph-row">
+            <span>上次结果</span>
+            <span class="ph-muted">{checkin()!.lastResult}</span>
+          </div>
+        </Show>
+      </div>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>原生搜索</span>
+          <button
+            class="ph-btn ph-btn-sm"
+            disabled={busy()}
+            onClick={() => void toggle(() => hub(ctx, "nativeSearch.setEnabled", { enabled: !nativeSearch() }))}
+          >
+            {nativeSearch() ? "关闭" : "开启"}
+          </button>
+        </div>
+        <div class="ph-row">
+          <span>会话余额</span>
+          <button
+            class="ph-btn ph-btn-sm"
+            disabled={busy()}
+            onClick={() => void toggle(() => hub(ctx, "sessionBalance.setEnabled", { enabled: !sessionBalance() }))}
+          >
+            {sessionBalance() ? "关闭" : "开启"}
+          </button>
+        </div>
+        <div class="ph-row">
+          <span>入口位置</span>
+          <select
+            class="ph-select"
+            value={panelEntry()}
+            onChange={(event) => void toggle(() => hub(ctx, "panelEntry.set", { entry: event.currentTarget.value }))}
+          >
+            <option value="sidebar">侧栏</option>
+            <option value="titlebar">标题栏</option>
+            <option value="hidden">隐藏</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ph-panel">
+        <div class="ph-row">
+          <span>Token 用量（近 7 天）</span>
+        </div>
+        <For each={ledger()}>
+          {(day) => (
+            <div class="ph-package">
+              <span>{day.day}</span>
+              <span class="ph-muted">{day.total.toLocaleString()} tokens</span>
+              <span />
+            </div>
+          )}
+        </For>
+        <Show when={ledger().length === 0}>
+          <p class="ph-muted">还没有用量记录。</p>
+        </Show>
+      </div>
+    </div>
+  )
+}
+
 function GatewayTab() {
   const ctx = usePlugin<typeof definition>()
   const [gateway, setGateway] = createSignal<Gateway>()
@@ -774,6 +1034,60 @@ function ModelsTab() {
         >
           <For each={order()}>{(id) => <option value={id}>{providerName(id)}</option>}</For>
         </select>
+        <button
+          class="ph-btn ph-btn-sm"
+          disabled={!!busy() || !provider()}
+          onClick={async () => {
+            if (!provider()) return
+            setBusy("bulk")
+            try {
+              await hub(ctx, "model.setAllDisabled", { provider: provider(), disabled: false })
+              await load(provider()!)
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause))
+            } finally {
+              setBusy(undefined)
+            }
+          }}
+        >
+          全部启用
+        </button>
+        <button
+          class="ph-btn ph-btn-sm"
+          disabled={!!busy() || !provider()}
+          onClick={async () => {
+            if (!provider()) return
+            setBusy("bulk")
+            try {
+              await hub(ctx, "model.setAllDisabled", { provider: provider(), disabled: true })
+              await load(provider()!)
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause))
+            } finally {
+              setBusy(undefined)
+            }
+          }}
+        >
+          全部停用
+        </button>
+        <button
+          class="ph-btn ph-btn-sm"
+          disabled={!!busy() || !provider()}
+          onClick={async () => {
+            if (!provider()) return
+            setBusy("bulk")
+            try {
+              await hub(ctx, "model.clearDead", { provider: provider() })
+              await load(provider()!)
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : String(cause))
+            } finally {
+              setBusy(undefined)
+            }
+          }}
+        >
+          清除失效
+        </button>
       </div>
 
       <Show when={error()}>

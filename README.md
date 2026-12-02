@@ -21,10 +21,12 @@ credential, and expose the hub's model routes as a normal OpenCode provider.
    - 每个模型使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
 4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
    新进程重新拉起。
-5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 备份」五页。账号页按渠道列出
-   账号，支持启用/停用、刷新、测试、删除、浏览器登录新增；网关页可开关网关与局域网访问、复制
-   API Key；模型页可逐条启用/停用渠道模型。面板通过插件 RPC 调用 hub 自己的 `/api/jet-hub`
-   管理接口，不依赖 DSH 客户端。
+5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 聚合 / 更多 / 备份」七页。
+   账号页按渠道列出账号，支持启用/停用、刷新、测试、删除、浏览器登录新增；积分页显示每个账号的
+   余额与套餐到期；网关页可开关网关与局域网访问、复制 API Key；模型页支持逐条与整批启停、清除失效；
+   聚合页调整轮换方式与候选；更多页管理自动签到、原生搜索、会话余额、入口位置与 Token 用量；
+   备份页导出/导入账号与凭据。面板通过插件 RPC 调用 hub 自己的 `/api/jet-hub` 管理接口，
+   不依赖 DSH 客户端。
 6. **附件**：随宿主一起挂载 `@deepseek-ai/dsh-attachment-local`，图片会落到
    `~/.config/opencode/providers-hub/attachments`，支持图片的模型（网关目录里 `input` 含
    `image` 的那部分）可以直接接收附件；文本模型配合下面的视觉 MCP 使用。

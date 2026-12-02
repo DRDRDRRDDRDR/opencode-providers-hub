@@ -7,13 +7,13 @@
  * dark window.
  *
  * This maps each token the bundle actually reads onto OpenCode's own CSS
- * variables, with dark-friendly fallbacks. Values are copied from the bundle's
- * own fallbacks, only flipped for a dark surface, so the panel keeps upstream's
- * intent (borders, layers, accents) instead of inventing a design.
+ * variables, with dark-friendly fallbacks. The same block is applied to the
+ * panel host, the bottom strip, and the two places the bundle portals into
+ * (`dim-jh-badgePop`, `dim-jh-modalOverlay`), because portalled nodes sit
+ * directly under `body` and would otherwise lose the variables.
  */
 
-export const hubTheme = `
-.ph-jethub {
+const tokens = `
   --dsw-alias-bg-layer-1: var(--surface, #1c1f24);
   --dsw-alias-bg-layer-2: var(--surface-raised, #22262c);
   --dsw-alias-bg-layer-3: var(--surface-overlay, #272b32);
@@ -58,36 +58,50 @@ export const hubTheme = `
   --dsw-alias-status-info: var(--accent, #4f8cff);
   --dsw-alias-status-warning: var(--warning, #f0a56b);
   --dsw-alias-warning: var(--warning, #f0a56b);
+`
 
-  /* Native form controls inherit the window's colour scheme; force the panel's
-     own dark surfaces so inputs, selects and buttons stop rendering as white. */
+export const hubTheme = `
+.ph-jethub,
+.ph-strip,
+.dim-jh-badgePop,
+.dim-jh-modalOverlay {
+${tokens}
   color-scheme: dark;
   color: var(--text, #e6e8eb);
 }
 
 /* The upstream sheet sets light backgrounds on a few components directly rather
-   than through tokens. Those selectors are scoped under the panel host. */
+   than through tokens. Scope those under the panel host and the portalled
+   popover so native controls stop rendering as white. */
 .ph-jethub button,
 .ph-jethub select,
 .ph-jethub input,
-.ph-jethub textarea {
+.ph-jethub textarea,
+.dim-jh-badgePop button,
+.dim-jh-modalOverlay button,
+.dim-jh-modalOverlay input,
+.dim-jh-modalOverlay textarea {
   color: var(--text, #e6e8eb);
 }
 
-.ph-jethub button:not([data-variant="primary"]):not(.dim-jh-primaryBtn) {
+.ph-jethub button:not([data-kind="primary"]):not(.dim-jh-primaryBtn),
+.dim-jh-modalOverlay button:not([data-kind="primary"]) {
   background-color: var(--surface, #1c1f24);
   border-color: var(--border, #30343b);
 }
 
-.ph-jethub [class*="Btn"]:hover,
-.ph-jethub button:hover:not(:disabled) {
+.ph-jethub button:hover:not(:disabled),
+.dim-jh-badgePop button:hover:not(:disabled),
+.dim-jh-modalOverlay button:hover:not(:disabled) {
   background-color: var(--surface-raised, #22262c);
 }
 
-.ph-jethub .dim-jh-accountCard,
-.ph-jethub .dim-jh-railScroll,
-.ph-jethub .dim-jh-page,
-.ph-jethub .dim-jh-layout {
-  background-color: transparent;
+.dim-jh-modalOverlay {
+  background-color: rgba(0, 0, 0, 0.6);
+}
+
+.dim-jh-badgePop {
+  background-color: var(--surface, #1c1f24);
+  border-color: var(--border, #30343b);
 }
 `

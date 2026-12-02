@@ -1,21 +1,22 @@
-import { createSignal, Show } from "solid-js"
+﻿import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Slot, usePlugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
-import { hub } from "./client.ts"
+import { hub, describeError } from "./client.ts"
+import { installDownloadBridge } from "./download.ts"
+import { mountTokenLedger } from "./jethub.tsx"
 
 /**
- * Bottom status strip: the same surface `@slkiser/opencode-quota` uses for its
- * usage readout — `Slot` at `window.bottom`, a full-width bar under the window
- * content, above toasts.
+ * Bottom status strip.
  *
- * Values are polled into a module-level signal so the strip renders from cache
- * and never blocks on the hub.
+ * The row is a compact per-channel credit readout. Clicking it opens the
+ * upstream Token 用量 panel as an overlay — the same component DSH shows, mounted
+ * directly instead of navigating to the settings page.
  */
 
 type Context = ReturnType<typeof usePlugin<typeof definition>>
 
 type Account = { accountId: string; nickname?: string; balance?: { total?: number } }
-type ProviderUsage = { name: string; total: number; accounts: number }
+type ProviderUsage = { id: string; name: string; total: number }
 
 const PROVIDER_LABEL: Record<string, string> = {
   codearts: "CodeArts",
@@ -44,7 +45,6 @@ const [active, setActive] = createSignal<string>()
 const [error, setError] = createSignal<string>()
 const [loaded, setLoaded] = createSignal(false)
 
-let poller: ReturnType<typeof setInterval> | undefined
 const POLL_MS = 60_000
 
 function compact(total: number): string {
@@ -62,79 +62,99 @@ async function read(ctx: Context) {
 
     const rows: ProviderUsage[] = []
     for (const provider of providers) {
-      // Only providers with accounts can report a balance; skip the rest so the
-      // strip stays a row of real numbers instead of a list of blanks.
       try {
         const balances = (await hub(ctx, "credits.balances", { provider })) as { accounts?: Account[] }
         const accounts = balances?.accounts ?? []
         if (accounts.length === 0) continue
         const total = accounts.reduce((sum, account) => sum + (account.balance?.total ?? 0), 0)
-        rows.push({ name: PROVIDER_LABEL[provider] ?? provider, total, accounts: accounts.length })
+        rows.push({ id: provider, name: PROVIDER_LABEL[provider] ?? provider, total })
       } catch {
-        // A single channel failing must not blank the strip.
+        // A closed or unsupported channel contributes nothing.
       }
     }
 
     rows.sort((a, b) => b.total - a.total)
     setItems(rows)
     setError(undefined)
-  } catch (cause) {
-    setError(cause instanceof Error ? cause.message : String(cause))
-  } finally {
     setLoaded(true)
+  } catch (cause) {
+    setError(describeError(cause))
   }
 }
 
 function StatusStrip() {
   const ctx = usePlugin<typeof definition>()
+  const [open, setOpen] = createSignal(false)
+  let poller: ReturnType<typeof setInterval> | undefined
+  let kick: ReturnType<typeof setTimeout> | undefined
+
+  onMount(() => {
+    let attempt = 0
+    const tick = async () => {
+      await read(ctx)
+      attempt++
+      if (!loaded() && attempt < 12) kick = setTimeout(() => void tick(), 2500)
+    }
+    void tick()
+    poller = setInterval(() => void read(ctx), POLL_MS)
+  })
+
+  onCleanup(() => {
+    if (poller !== undefined) clearInterval(poller)
+    if (kick !== undefined) clearTimeout(kick)
+  })
 
   return (
-    <div class="ph-strip" onClick={() => ctx.layout.settings(ctx.id ?? "")}>
-      <Show when={loaded()} fallback={<span class="ph-strip-muted">Providers Hub 读取中…</span>}>
-        <Show when={error()}>
-          <span class="ph-strip-error">{error()}</span>
+    <>
+      <div class="ph-strip" onClick={() => setOpen(true)}>
+        <Show when={loaded()} fallback={<span class="ph-strip-muted">Providers Hub 读取中…</span>}>
+          <Show when={error()}>
+            <span class="ph-strip-error">{error()}</span>
+          </Show>
+          <Show when={items().length > 0} fallback={<span class="ph-strip-muted">Providers Hub 暂无积分数据</span>}>
+            {items().map((item) => (
+              <span class="ph-strip-item" data-active={item.id === active()}>
+                <span class="ph-strip-name">{item.name}</span>
+                <span class="ph-strip-value">{compact(item.total)}</span>
+              </span>
+            ))}
+          </Show>
         </Show>
-        <Show when={items().length > 0} fallback={<span class="ph-strip-muted">Providers Hub 暂无积分数据</span>}>
-          {items().map((item) => (
-            <span class="ph-strip-item" data-active={item.name === PROVIDER_LABEL[active() ?? ""]}>
-              <span class="ph-strip-name">{item.name}</span>
-              <span class="ph-strip-value">{compact(item.total)}</span>
-            </span>
-          ))}
-        </Show>
+      </div>
+
+      <Show when={open()}>
+        <LedgerOverlay onClose={() => setOpen(false)} />
       </Show>
-    </div>
+    </>
   )
+}
+
+/** Mounts the upstream Token 用量 panel as an overlay, without leaving the page. */
+function LedgerOverlay(props: { readonly onClose: () => void }) {
+  const ctx = usePlugin<typeof definition>()
+  let host: HTMLDivElement | undefined
+
+  onMount(() => {
+    if (!host) return
+
+    // Reuse `hub()`: it already normalizes the GUI client's `{ output }` shape.
+    // The badge RPC bridge must unwrap the same way, or the ledger receives
+    // `undefined` and renders "还没有任何请求记录" while the data is present.
+    const dispose = mountTokenLedger(host, (method, payload) => hub(ctx, method, payload), props.onClose)
+
+    // 导出历史 / 导出明细 build a CSV and click a blob anchor; in this window that
+    // click is inert, so route it through the host's save dialog instead.
+    const stopDownloads = installDownloadBridge((file) => ctx.system.save(file))
+
+    onCleanup(() => {
+      stopDownloads()
+      dispose()
+    })
+  })
+
+  return <div ref={(element) => (host = element)} class="ph-ledger" />
 }
 
 export function registerStatusStrip(ctx: Context) {
   ctx.add(Slot, { at: "window.bottom", order: 100, render: () => <StatusStrip /> })
-  if (poller !== undefined) return
-
-  // The plugin RPC is not necessarily ready the instant the window mounts, so
-  // retry quickly for the first half minute, then settle onto the slow poll.
-  let attempt = 0
-  const kick = async () => {
-    await read(ctx).catch(() => {})
-    attempt++
-    if (!loaded() && attempt < 10) {
-      kickTimer = setTimeout(() => void kick(), 3000)
-    }
-  }
-  void kick()
-
-  poller = setInterval(() => void read(ctx).catch(() => {}), POLL_MS)
-}
-
-let kickTimer: ReturnType<typeof setTimeout> | undefined
-
-export function disposeStatusStrip() {
-  if (poller !== undefined) {
-    clearInterval(poller)
-    poller = undefined
-  }
-  if (kickTimer !== undefined) {
-    clearTimeout(kickTimer)
-    kickTimer = undefined
-  }
 }

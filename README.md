@@ -21,12 +21,15 @@ credential, and expose the hub's model routes as a normal OpenCode provider.
    - 每个模型使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
 4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
    新进程重新拉起。
-5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 识图 / 聚合 / 更多 / 备份」八页。
-   账号页按渠道列出账号，支持启用/停用、刷新、测试、删除、浏览器登录新增、重测/重置、排序；积分页显示
-   每个账号的余额与套餐到期；网关页可开关网关与局域网访问、复制 API Key；模型页支持逐条与整批
-   启停、清除失效；识图页切换视觉模型并启停识图服务；聚合页调整轮换方式与候选；更多页管理自动签到、
-   原生搜索、会话余额、入口位置与 Token 用量；备份页导出/导入账号与凭据。面板通过插件 RPC 调用
-   hub 自己的 `/api/jet-hub` 管理接口，不依赖 DSH 客户端。
+5. **管理面板**：设置 → Providers Hub 直接加载**原版 Jet Hub 前端**（`vendor/jet-hub.js`，从
+   已安装的 `dsh-providers-hub` 复制）。插件只提供它需要的宿主表面（`__ModuleLoader__`、
+   `ctx.slots`、`ctx.connection.rpc.call`），页面、弹窗、登录表单、积分、签到、网关、模型、
+   聚合、备份、网络设置全部是上游代码，没有重写。
+   - 对外只多补一件上游没有的能力：**OpenCode 没有 composer 插槽**，所以底部状态条
+     （`Slot @ window.bottom`）按渠道列出剩余积分，点击后浮出上游的 `Token 用量` 面板。
+6. **Token 用量**：上游把日累计写入 `jet-hub/token-ledger.json`（UTC+8 日界，保留 90 天），
+   重启不丢；逐笔明细只在内存里保留最近 500 条，重启清空（上游既定行为）。
+   面板里的「导出历史 / 导出明细」在本窗口改走宿主的保存对话框（见下）。
 6. **附件**：随宿主一起挂载 `@deepseek-ai/dsh-attachment-local`，图片会落到
    `~/.config/opencode/providers-hub/attachments`，支持图片的模型（网关目录里 `input` 含
    `image` 的那部分）可以直接接收附件；文本模型配合下面的视觉 MCP 使用。
@@ -114,25 +117,27 @@ bun run scripts/smoke.ts          # 可回滚写操作烟测
 
 | 位置 | DSH | 这里 |
 | --- | --- | --- |
-| 面板 | `settings.section` / 侧栏 | OpenCode 设置页 |
-| 额度徽标 | `conversation.input.right` 插槽 | `Slot @ window.bottom` 底部状态条 |
+| 面板 | `settings.section` / 侧栏 | OpenCode 设置页，加载同一份上游前端 |
+| 额度徽标 | `conversation.input.right` 插槽 | `Slot @ window.bottom` 底部状态条；点开是上游 `Token 用量` 弹层 |
 | 原生文件选择 | `<input type="file">.click()` | `ctx.desktop.pick` + `readFile` RPC |
+| CSV 导出 | `<a download href="blob:…">` 点击 | 拦截该点击，改走 `ctx.system.save` |
 | 样式 token | `--dsw-alias-*` | `hub-theme.ts` 映射到 OpenCode 变量 |
+| 界面文案 | 「重启 DSH」等 | 展示层改写为 OpenCode（`labels.ts`，不动逻辑；`DSH_*` 环境变量名保留） |
 
 ## 已知限制
 
-- **登录方式**：面板目前实现「浏览器登录」这一条链路（`account.create` + `login.poll`，自动打开授权页）。
-  少数渠道需要单独输入 API Key、短信验证码或导入本机 cookie（如百智、MonkeyCode、魔搭、超级麦吉），
-  这些表单还没搬，先在 DSH 面板完成一次登录即可，迁移后的数据同样可用。
+- **登录方式**：登录面直接来自上游，26 个渠道都能打开（API Key / 扫码 / 验证码 / Cookie /
+  浏览器授权 / 直接授权）。授权码或 Cookie 类渠道需要在其表单里粘贴一次。
 - **账号失效不会自动复活**：DSH 里已经过期的 refresh token（例如 CodeArts 的
-  `refresh code has expired`）迁移过来仍然过期，需要在原 hub 面板里重新登录一次。
-- **高级页面未搬**：备份/恢复、网络设置、用量账本、模型目录同步等 Jet Hub 子页暂未实现；
-  账号池、积分、网关、模型这四块核心能力已可用。
-- **没有 Jet Hub 的完整面板**：本插件提供的是自建管理面板，不是原 DSH UI 的逐像素复刻。
+  `refresh code has expired`）迁移过来仍然过期，重新登录一次即可。
+- **聚合渠道的「实际渠道」在网关模式下为空**：上游只在 `aggregate-adapter` 的 `dispatch()`
+  成功后记录本次走了哪个渠道，而 OpenAI 网关直接按路由调用、绕过 `dispatch()`，所以聚合模型
+  的徽标只显示「待首次请求」。这是上游行为，底部状态条不依赖它（直接读 `credits.balances`）。
 - **单一网关**：固定端口（`18736`）。同一台机器多个 OpenCode location 会共享第一个实例的网关；
   每个渠道的 provider ID 固定为 `hub-<渠道>`。
-- 依赖 `dsh-codearts-auth@2.21.261109`（与 DSH 上运行版本一致，保证数据格式兼容）。
-  上游已改名 `dsh-providers-hub`，后续可按需升级。
+- 依赖 `dsh-providers-hub@2.42.261201`（上游已从 `dsh-codearts-auth` 改名）。
+- **与 DSH 解耦未完成**：首次加载仍会从 `~/.dsh` 复制一次凭据与状态；迁移完成后不再读它，
+  但「一次也不读」这一步还没做（见 `任务单.md` 的待办）。
 
 ## 开发
 

@@ -365,6 +365,25 @@
   gap: 12px;
   justify-content: center;
   padding: 4px 12px;
+  position: relative;
+}
+
+/* Overlay host for the upstream Token 用量 dialog. The dialog itself is
+   `position: fixed` and paints its own backdrop; this only gives it a mount
+   point directly under <body>, clear of any transformed ancestor. */
+.ph-ledger {
+  display: contents;
+}
+
+.ph-ledger-host {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.ph-ledger-host > * {
+  pointer-events: auto;
 }
 
 .ph-strip:hover {

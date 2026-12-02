@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import vendor from "../../vendor/jet-hub.js?raw"
 import * as primitives from "./primitives.ts"
 import { installFilePicker } from "./jethub-install.ts"
+import { installLabelTranslation } from "./labels.ts"
 
 /**
  * Compatibility host for the vendored Jet Hub client.
@@ -38,6 +39,7 @@ type HubModule = {
 
 const registrations: SlotRegistration[] = []
 let applied = false
+let vendorModule: Record<string, unknown> | undefined
 
 const externals: Record<string, unknown> = {
   react: React,
@@ -76,11 +78,41 @@ function loadVendor(): HubModule {
   }
 
   if (!loaded) throw new Error("vendored Jet Hub client did not register")
+  vendorModule = loaded as unknown as Record<string, unknown>
   return loaded
 }
 
-function createContext(rpcCall: (method: string, payload: unknown, signal?: unknown) => Promise<unknown>) {
-  const noop = () => {}
+function createContext(
+  rpcCall: (method: string, payload: unknown, signal?: unknown) => Promise<unknown>,
+  resolveModel?: () => { provider: string; model: string } | undefined,
+) {  const noop = () => {}
+
+  // `useSyncExternalStore` compares snapshots with Object.is. Handing back a new
+  // `{ current }` object on every call makes React think the store changed
+  // forever ("Maximum update depth exceeded"), so the snapshot is memoized on
+  // the model identity and only replaced when that changes.
+  let lastKey = "\u0000"
+  let lastSnapshot: unknown = { current: null }
+
+  // `subscribe` must also be stable: a new function identity on every render
+  // makes React unsubscribe and resubscribe forever, which shows up as
+  // "Maximum update depth exceeded" (React error #185) in the minified build.
+  const subscribe = () => noop
+
+  const store = {
+    getSnapshot() {
+      const model = resolveModel?.()
+      const key = model ? `${model.provider}|${model.model}` : ""
+      if (key !== lastKey) {
+        lastKey = key
+        lastSnapshot = model ? { current: { provider: model.provider, model: model.model } } : { current: null }
+      }
+      return lastSnapshot
+    },
+    subscribe,
+  }
+
+  const directory = { store, load: async () => {} }
 
   const slots = {
     register(options: Omit<SlotRegistration, "component">, component: SlotRegistration["component"]) {
@@ -117,8 +149,10 @@ function createContext(rpcCall: (method: string, payload: unknown, signal?: unkn
       return undefined
     },
     modelDirectories: {
+      // Same object every call: React stores it in state (`setDirectory`), and a
+      // fresh identity per call would re-render the badge forever.
       directoryFor() {
-        return { store: { getSnapshot: () => ({ current: null }) }, load: async () => {} }
+        return directory
       },
     },
     sessions: {},
@@ -127,10 +161,13 @@ function createContext(rpcCall: (method: string, payload: unknown, signal?: unkn
   }
 }
 
-function bootstrap(rpcCall: (method: string, payload: unknown, signal?: unknown) => Promise<unknown>) {
+function bootstrap(
+  rpcCall: (method: string, payload: unknown, signal?: unknown) => Promise<unknown>,
+  resolveModel?: () => { provider: string; model: string } | undefined,
+) {
   if (!applied) {
     const module = loadVendor()
-    module.apply?.(createContext(rpcCall))
+    module.apply?.(createContext(rpcCall, resolveModel))
     applied = true
   }
 
@@ -145,12 +182,13 @@ export function mountJetHub(
   rpc: (method: string, payload: unknown) => Promise<unknown>,
   picker?: { pick(options?: { extensions?: readonly string[]; title?: string }): Promise<readonly string[]> },
   readText?: (path: string) => Promise<string>,
+  resolveModel?: () => { provider: string; model: string } | undefined,
 ) {
   let root: Root | undefined
   let uninstall = () => {}
 
   try {
-    const entry = bootstrap(rpc)
+    const entry = bootstrap(rpc, resolveModel)
     if (!entry) {
       element.textContent = "Jet Hub client registered no usable slot."
       return () => {}
@@ -158,7 +196,7 @@ export function mountJetHub(
 
     root = createRoot(element)
     root.render(React.createElement(entry.component, entry.inject?.() ?? {}))
-    uninstall = installCompat()
+    uninstall = chainUninstall(installCompat(), installLabelTranslation(element))
     if (picker && readText) uninstall = chainUninstall(uninstall, installFilePicker(picker, readText))
     console.log(`[providers-hub] Jet Hub mounted (${registrations.length} slots)`)
   } catch (error) {
@@ -179,6 +217,93 @@ function chainUninstall(a: () => void, b: () => void): () => void {
     a()
     b()
   }
+}
+
+/**
+ * The upstream usage badge the vendored client registered into DSH's
+ * `conversation.input.right` slot.
+ *
+ * OpenCode has no such slot, but the component is the original one — it draws
+ * the credit popover, per-account balances, check-in and rotation controls. We
+ * mount that component instead of reimplementing any of it.
+ */
+export function usageBadgeRegistration() {
+  return registrations.find((entry) => entry.name === "conversation.input.right")
+}
+
+/**
+ * Mount the upstream Token 用量 panel as an overlay.
+ *
+ * `TokenLedgerPanel` is a `position: fixed` dialog that only needs `rpcCall` and
+ * `onClose`, so it can be rendered directly over the conversation instead of
+ * navigating to the settings page. Everything inside — the day histogram, the
+ * per-channel breakdown, the request table, export — is upstream.
+ */
+export function mountTokenLedger(
+  element: HTMLElement,
+  rpc: (method: string, payload: unknown) => Promise<unknown>,
+  onClose: () => void,
+): () => void {
+  bootstrap(rpc)
+  const module = vendorModule?.TokenLedgerPanel as React.ComponentType<Record<string, unknown>> | undefined
+  if (!module) {
+    element.textContent = "上游未导出 Token 用量面板"
+    return () => {}
+  }
+
+  // `TokenLedgerPanel` is a `position: fixed` overlay. Rendered inside the
+  // bottom strip it would be positioned relative to the nearest transformed
+  // ancestor and could be clipped, so it gets its own host on `document.body`.
+  const host = document.createElement("div")
+  host.className = "ph-ledger-host"
+  document.body.appendChild(host)
+
+  const root = createRoot(host)
+  root.render(React.createElement(module, { rpcCall: rpc, onClose } as never))
+
+  // Same wording pass as the settings page: the ledger footer still says
+  // "重启 DSH 后清空", which is not the app the user is running.
+  const stop = installLabelTranslation(host)
+
+  return () => {
+    stop()
+    root.unmount()
+    host.remove()
+  }
+}
+
+/**
+ * Mount the upstream usage badge into `element`.
+ *
+ * The vendored client already built the full prop set for this component in its
+ * slot registration (`inject(sessionId)`): rpcCall, the model directory reader,
+ * rotation, badge reads, check-in, claim and the preference writers. Calling
+ * that same `inject` is the whole integration — the popover, the account list
+ * and every button inside it stay upstream code.
+ */
+export function mountUsageBadge(
+  element: HTMLElement,
+  rpc: (method: string, payload: unknown) => Promise<unknown>,
+  sessionId: string,
+  resolveModel: () => { provider: string; model: string } | undefined,
+): () => void {
+  // The badge renders before the settings page is ever opened, so apply the
+  // upstream client here — and pass the model resolver. Without it the model
+  // directory always reports no current provider, the badge returns null, and
+  // the slot collapses to zero height.
+  bootstrap(rpc, resolveModel)
+
+  const entry = usageBadgeRegistration()
+  if (!entry) {
+    element.textContent = "上游未注册用量徽标"
+    return () => {}
+  }
+
+  const inject = entry.inject as unknown as ((sessionId: string) => Record<string, unknown>) | undefined
+  const props = { ...(inject?.(sessionId) ?? {}) }
+  const root = createRoot(element)
+  root.render(React.createElement(entry.component as never, props as never))
+  return () => root.unmount()
 }
 
 /**

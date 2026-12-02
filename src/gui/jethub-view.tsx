@@ -1,8 +1,10 @@
 import { onCleanup, onMount } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
-import { ProvidersHubRpc } from "../rpc.ts"
+import { hub } from "./client.ts"
+import { installDownloadBridge } from "./download.ts"
 import { mountJetHub } from "./jethub.tsx"
+import { ProvidersHubRpc } from "../rpc.ts"
 
 /**
  * Renders the original Jet Hub UI inside OpenCode's settings page.
@@ -26,20 +28,35 @@ export function JetHubView() {
       return text
     }
 
+    // `hub()` unwraps the GUI client's `{ output }` / `{ result }` shapes down to
+    // the hub's `{ ok, value }` envelope. Handing the upstream client a raw
+    // envelope makes every list read `undefined` — the panel then looks empty
+    // and the token ledger claims there is no history while the data is there.
     const dispose = mountJetHub(
       host,
-      async (method, payload) => {
-        const response = (await rpc.call({
-          method,
-          payload: (payload ?? {}) as Record<string, unknown>,
-        })) as { result?: { result?: unknown } }
-        return response?.result?.result
-      },
+      (method, payload) => hub(ctx, method, payload),
       ctx.desktop,
       readFile,
+      // The upstream usage badge reads the active provider from the session's
+      // model directory, and it only knows bare channel ids (`trae`), while
+      // OpenCode registers them as `hub-trae`. Strip that prefix so
+      // `supportsCreditBalance` recognises the route.
+      () => {
+        const model = ctx.screen.current()?.composer.model()
+        if (!model) return undefined
+        return {
+          provider: model.providerID.replace(/^hub-/, ""),
+          model: model.modelID,
+        }
+      },
     )
 
-    onCleanup(dispose)
+    const stopDownloads = installDownloadBridge((file) => ctx.system.save(file))
+
+    onCleanup(() => {
+      stopDownloads()
+      dispose()
+    })
   })
 
   return <div ref={(element) => (host = element)} class="ph-jethub" />

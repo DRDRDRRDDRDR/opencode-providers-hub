@@ -139,6 +139,19 @@ bun run scripts/smoke.ts          # 可回滚写操作烟测
 - **与 DSH 解耦未完成**：首次加载仍会从 `~/.dsh` 复制一次凭据与状态；迁移完成后不再读它，
   但「一次也不读」这一步还没做（见 `任务单.md` 的待办）。
 
+## 数据目录（容易踩的坑）
+
+上游把所有状态放在「基目录 + `jet-hub/`」下，基目录的解析顺序是：
+
+```
+DSH_JET_HUB_STATE_DIR > profileContext.home > DSH_HOME > ~/.dsh
+```
+
+插件因此把 `DSH_JET_HUB_STATE_DIR` 设成 `~/.config/opencode/providers-hub`（**基目录**）。
+如果再往里加一层 `jet-hub`，上游会拼成 `jet-hub/jet-hub/`，然后在空目录里启动：
+账号 0 个、历史 0 天、网关密钥另生成一把，面板看起来「用不了了」。
+`scripts/verify-state-dir.ts` 就是盯这件事的回归测试（含 `profileContext.home` 抢优先级的情况）。
+
 ## 开发
 
 ```bash

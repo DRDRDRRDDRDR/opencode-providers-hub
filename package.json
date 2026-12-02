@@ -24,7 +24,7 @@
     "dev": "vite build --watch",
     "typecheck": "tsc --noEmit",
     "probe": "bun run scripts/probe.ts",
-    "verify": "bun run scripts/verify-jethub.ts && bun run scripts/verify-pages.ts && bun run scripts/verify-import-ui.ts && bun run scripts/verify-logins.ts && bun run scripts/verify-strip.ts && bun run scripts/verify-labels.ts && bun run scripts/verify-download.ts && bun run scripts/verify-hub-shape.ts && bun run scripts/check-rpc-parity.ts"
+    "verify": "bun run scripts/verify-state-dir.ts && bun run scripts/verify-jethub.ts && bun run scripts/verify-pages.ts && bun run scripts/verify-import-ui.ts && bun run scripts/verify-logins.ts && bun run scripts/verify-strip.ts && bun run scripts/verify-labels.ts && bun run scripts/verify-download.ts && bun run scripts/verify-hub-shape.ts && bun run scripts/check-rpc-parity.ts"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

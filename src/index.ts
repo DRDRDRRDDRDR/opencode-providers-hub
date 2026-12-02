@@ -272,6 +272,8 @@ export default Plugin.define({
     const log = (message: string) => console.log(`[providers-hub] ${message}`)
 
     migrateHome(log)
+    // Upstream appends `jet-hub` and `openai-gateway` to this base directory.
+    process.env.DSH_JET_HUB_STATE_DIR = HOME_DIR
     process.env.DSH_HOME = HOME_DIR
     process.env.DSH_OPENAI_GATEWAY_PORT = GATEWAY_PORT
 

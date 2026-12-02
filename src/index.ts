@@ -4,6 +4,7 @@ import Credentials from "@deepseek-ai/dsh-credentials"
 import LocalCredentials from "@deepseek-ai/dsh-credentials-local"
 import Llm from "@deepseek-ai/dsh-llm"
 import Commands from "@deepseek-ai/dsh-commands"
+import Attachments from "@deepseek-ai/dsh-attachment-local"
 import * as Hub from "dsh-codearts-auth"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -286,6 +287,7 @@ export default Plugin.define({
 
       host.plugin(LocalCredentials as never, { path: path.join(HOME_DIR, ".credentials.yaml") } as never)
       host.plugin(Credentials as never, {} as never)
+      host.plugin(Attachments as never, {} as never)
       host.plugin(Llm as never, {} as never)
       host.plugin(Commands as never, {} as never)
 

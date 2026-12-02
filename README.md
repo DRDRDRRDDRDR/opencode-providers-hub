@@ -21,10 +21,13 @@ credential, and expose the hub's model routes as a normal OpenCode provider.
    - 每个模型使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
 4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
    新进程重新拉起。
-5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型」四页。账号页按渠道列出
+5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型 / 备份」五页。账号页按渠道列出
    账号，支持启用/停用、刷新、测试、删除、浏览器登录新增；网关页可开关网关与局域网访问、复制
    API Key；模型页可逐条启用/停用渠道模型。面板通过插件 RPC 调用 hub 自己的 `/api/jet-hub`
    管理接口，不依赖 DSH 客户端。
+6. **附件**：随宿主一起挂载 `@deepseek-ai/dsh-attachment-local`，图片会落到
+   `~/.config/opencode/providers-hub/attachments`，支持图片的模型（网关目录里 `input` 含
+   `image` 的那部分）可以直接接收附件；文本模型配合下面的视觉 MCP 使用。
 
 ## 安装
 
@@ -77,6 +80,37 @@ opencode run -m hub-trae/Doubao-Seed-Code "只回复两个字：你好"
 
 `scripts/probe.ts` 可以脱离 OpenCode 单独启动 hub，检查 provider 路由数量；
 `scripts/probe-sweep.ts` 会逐个渠道发一条最小请求，报告哪些账号还有效。
+
+## 附件与视觉
+
+- **支持图片的模型**（网关 `/v1/models` 里 `input` 含 `image`）可以直接接收 OpenCode 附件。
+  插件已挂载 DSH 的附件服务，图片持久化在 `~/.config/opencode/providers-hub/attachments`。
+- **纯文本模型**需要一个视觉桥。推荐 [`luma-mcp`](https://github.com/JochenYang/luma-mcp)（MIT），
+  把它的 `custom` provider 指向本机网关即可复用 hub 里已有的视觉模型：
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "vision": {
+        "type": "local",
+        "command": ["node", "C:/path/to/vision-mcp/node_modules/luma-mcp/build/index.js"],
+        "environment": {
+          "MODEL_PROVIDER": "custom",
+          "CUSTOM_BASE_URL": "http://127.0.0.1:18736/v1",
+          "CUSTOM_API_KEY": "<网关 api-key>",
+          "CUSTOM_MODEL_NAME": "buddy/glm-5.2",
+          "MAX_TOKENS": "2048"
+        }
+      }
+    }
+  }
+}
+```
+
+  然后让文本模型调用 `image_understand`（本地路径 / URL / data URI 都行）。
+  同类方案还有 [`vision-tool`](https://github.com/farhanic017/vision-tool)（GPL-3.0，自带 OpenCode 集成）
+  和 [`Qwen-MM-Plugins`](https://github.com/QwenLM/Qwen-MM-Plugins)（Apache-2.0，官方、支持 OpenCode）。
 
 ## 已知限制
 

@@ -1,0 +1,614 @@
+import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
+import { usePlugin } from "@opencode/plugin/gui"
+import type { definition } from "./definition"
+import { formatRelative, formatTime, hub } from "./client.ts"
+
+type ProviderStatus = {
+  models: { total: number; disabled: number }
+  accounts: { total: number; enabled: number }
+  closed: boolean
+}
+
+type Account = {
+  id: string
+  provider: string
+  nickname?: string
+  enabled: boolean
+  credentialRef: string
+  refreshable: boolean
+  createdAt: number
+  expiresAt?: number
+  modelRateLimits?: Record<string, number>
+}
+
+type Gateway = {
+  enabled: boolean
+  running: boolean
+  allowLan: boolean
+  blockedByEnv: boolean
+  address?: { host: string; port: number }
+  apiKey?: { value: string }
+  models?: { id: string; provider: string; model: string; name?: string }[]
+  lastError?: string | null
+}
+
+type ModelInfo = { id: string; name: string; disabled: boolean; dead: boolean }
+
+const PROVIDER_NAMES: Record<string, string> = {
+  codearts: "CodeArts",
+  buddy: "CodeBuddy",
+  workbuddy: "WorkBuddy",
+  lobsterai: "LobsterAI",
+  qoder: "Qoder",
+  qodercn: "Qoder 中国版",
+  trae: "TRAE",
+  loomy: "Loomy",
+  raccoon: "Raccoon",
+  minimax: "MiniMax",
+  minimaxintl: "MiniMax 国际版",
+  zcode: "ZCode",
+  officeace: "OfficeAce",
+  cline: "Cline",
+  gemini: "Gemini",
+  accio: "Accio",
+  aggregate: "聚合路由",
+  "jet-hub-auto": "自动选号",
+  opencode: "OpenCode",
+}
+
+const providerName = (id: string) => PROVIDER_NAMES[id] ?? id
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+export function SettingsView(props: { readonly highlight?: string }) {
+  const ctx = usePlugin<typeof definition>()
+  const [tab, setTab] = createSignal(props.highlight ?? "accounts")
+
+  return (
+    <div class="ph-root">
+      <header class="ph-header">
+        <div>
+          <h2>Providers Hub</h2>
+          <p>DSH 账号池、网关与模型管理，数据来自迁移后的本地副本。</p>
+        </div>
+      </header>
+
+      <nav class="ph-tabs">
+        <For each={[
+          ["accounts", "账号"],
+          ["credits", "积分"],
+          ["gateway", "网关"],
+          ["models", "模型"],
+        ] as const}>
+          {([id, label]) => (
+            <button class="ph-tab" data-active={tab() === id} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          )}
+        </For>
+      </nav>
+
+      <Switch>
+        <Match when={tab() === "accounts"}>
+          <AccountsTab />
+        </Match>
+        <Match when={tab() === "credits"}>
+          <CreditsTab />
+        </Match>
+        <Match when={tab() === "gateway"}>
+          <GatewayTab />
+        </Match>
+        <Match when={tab() === "models"}>
+          <ModelsTab />
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+function AccountsTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [order, setOrder] = createSignal<string[]>([])
+  const [statuses, setStatuses] = createSignal<Record<string, ProviderStatus>>({})
+  const [accounts, setAccounts] = createSignal<Record<string, Account[]>>({})
+  const [open, setOpen] = createSignal<string>()
+  const [busy, setBusy] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+  const [login, setLogin] = createSignal<{ provider: string; accountId?: string; text: string; url?: string }>()
+
+  const refresh = async () => {
+    setError(undefined)
+    try {
+      const next = (await hub(ctx, "provider.getOrder")) as { order: string[] }
+      setOrder(next.order)
+      const status = (await hub(ctx, "provider.status", { providers: next.order })) as {
+        statuses: Record<string, ProviderStatus>
+      }
+      setStatuses(status.statuses)
+
+      const loaded: Record<string, Account[]> = {}
+      await Promise.all(
+        next.order.map(async (provider) => {
+          try {
+            const list = (await hub(ctx, "account.list", { provider })) as { accounts: Account[] }
+            loaded[provider] = list.accounts
+          } catch {
+            loaded[provider] = []
+          }
+        }),
+      )
+      setAccounts(loaded)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void refresh())
+
+  const reloadProvider = async (provider: string) => {
+    const list = (await hub(ctx, "account.list", { provider })) as { accounts: Account[] }
+    setAccounts({ ...accounts(), [provider]: list.accounts })
+    const status = (await hub(ctx, "provider.status", { providers: [provider] })) as {
+      statuses: Record<string, ProviderStatus>
+    }
+    setStatuses({ ...statuses(), ...status.statuses })
+  }
+
+  const action = async (key: string, provider: string, run: () => Promise<unknown>) => {
+    setBusy(key)
+    setError(undefined)
+    try {
+      await run()
+      await reloadProvider(provider)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const toggleProvider = (provider: string, enabled: boolean) =>
+    action(`provider:${provider}`, provider, () => hub(ctx, "provider.setEnabled", { provider, enabled }))
+
+  const toggleAccount = (account: Account, enabled: boolean) =>
+    action(`account:${account.id}`, account.provider, () =>
+      hub(ctx, "account.update", { accountId: account.id, patch: { enabled } }),
+    )
+
+  const refreshAccount = (account: Account) =>
+    action(`refresh:${account.id}`, account.provider, () => hub(ctx, "account.refresh", { accountId: account.id }))
+
+  const testAccount = (account: Account) =>
+    action(`test:${account.id}`, account.provider, () => hub(ctx, "account.test", { accountId: account.id }))
+
+  const deleteAccount = (account: Account) => {
+    if (!confirm(`删除账号 ${account.nickname ?? account.id}？凭据会一起清除。`)) return
+    return action(`delete:${account.id}`, account.provider, () => hub(ctx, "account.delete", { accountId: account.id }))
+  }
+
+  const startLogin = async (provider: string) => {
+    setLogin({ provider, text: "正在向上游申请登录…" })
+    try {
+      const created = (await hub(ctx, "account.create", { provider, mode: "browser" })) as { accountId?: string }
+      const accountId = created.accountId
+      if (!accountId) throw new Error("登录流程没有返回账号 id")
+      setLogin({ provider, accountId, text: "已创建账号，请在弹出的窗口完成登录…" })
+
+      for (let attempt = 0; attempt < 120; attempt++) {
+        await sleep(2500)
+        const poll = (await hub(ctx, "login.poll", { accountId, provider })) as {
+          done?: boolean
+          success?: boolean
+          loginUrl?: string
+          error?: string
+          message?: string
+        }
+
+        if (poll.loginUrl) {
+          const current = login()
+          if (current && current.url !== poll.loginUrl) {
+            setLogin({ ...current, url: poll.loginUrl })
+            try {
+              ctx.system.openExternal(poll.loginUrl)
+            } catch {
+              // the link stays visible for manual opening
+            }
+          }
+        }
+
+        if (poll.success === false || poll.error) {
+          setLogin({ provider, accountId, text: `登录失败：${poll.error ?? "未知原因"}` })
+          return
+        }
+        if (poll.done === true || poll.success === true) {
+          setLogin({ provider, accountId, text: "登录成功，账号已保存。" })
+          await refresh()
+          return
+        }
+      }
+      setLogin({ provider, accountId, text: "等待超时，请关闭后重试。" })
+    } catch (cause) {
+      setLogin({ provider, text: `登录失败：${cause instanceof Error ? cause.message : String(cause)}` })
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <div class="ph-toolbar">
+        <button class="ph-btn" onClick={() => void refresh()}>
+          刷新
+        </button>
+      </div>
+
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+
+      <For each={order()}>
+        {(provider) => {
+          const status = () => statuses()[provider]
+          const list = () => accounts()[provider] ?? []
+          return (
+            <section class="ph-provider">
+              <div class="ph-provider-head" onClick={() => setOpen(open() === provider ? undefined : provider)}>
+                <div class="ph-provider-title">
+                  <strong>{providerName(provider)}</strong>
+                  <span class="ph-muted">{provider}</span>
+                  <Show when={status()}>
+                    <span class="ph-badge" data-tone={status()!.closed ? "warn" : "ok"}>
+                      {status()!.accounts.enabled}/{status()!.accounts.total} 账号
+                    </span>
+                    <span class="ph-badge">
+                      {status()!.models.total - status()!.models.disabled}/{status()!.models.total} 模型
+                    </span>
+                  </Show>
+                </div>
+                <div class="ph-provider-actions" onClick={(event) => event.stopPropagation()}>
+                  <button
+                    class="ph-btn ph-btn-sm"
+                    disabled={busy() === `provider:${provider}`}
+                    onClick={() => void toggleProvider(provider, status()?.closed !== false)}
+                  >
+                    {status()?.closed === false ? "停用渠道" : "启用渠道"}
+                  </button>
+                  <button class="ph-btn ph-btn-sm" onClick={() => void startLogin(provider)}>
+                    添加账号
+                  </button>
+                  <span class="ph-chevron">{open() === provider ? "▾" : "▸"}</span>
+                </div>
+              </div>
+
+              <Show when={open() === provider}>
+                <div class="ph-accounts">
+                  <Show when={list().length > 0} fallback={<p class="ph-muted">还没有账号。</p>}>
+                    <For each={list()}>
+                      {(account) => (
+                        <div class="ph-account">
+                          <div class="ph-account-main">
+                            <strong>{account.nickname ?? account.id}</strong>
+                            <span class="ph-muted">{account.id}</span>
+                            <span class="ph-muted" data-tone={account.enabled ? "ok" : "warn"}>
+                              {account.enabled ? "已启用" : "已停用"}
+                            </span>
+                            <Show when={account.expiresAt}>
+                              <span class="ph-muted" title={formatTime(account.expiresAt)}>
+                                {formatRelative(account.expiresAt)}
+                                {account.refreshable ? " · 自动续期" : ""}
+                              </span>
+                            </Show>
+                          </div>
+                          <div class="ph-account-actions">
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={busy() === `account:${account.id}`}
+                              onClick={() => void toggleAccount(account, !account.enabled)}
+                            >
+                              {account.enabled ? "停用" : "启用"}
+                            </button>
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={busy() === `refresh:${account.id}`}
+                              onClick={() => void refreshAccount(account)}
+                            >
+                              刷新
+                            </button>
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={busy() === `test:${account.id}`}
+                              onClick={() => void testAccount(account)}
+                            >
+                              测试
+                            </button>
+                            <button class="ph-btn ph-btn-sm ph-danger" onClick={() => void deleteAccount(account)}>
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
+            </section>
+          )
+        }}
+      </For>
+
+      <Show when={login()}>
+        {(state) => (
+          <div class="ph-modal-backdrop" onClick={() => setLogin(undefined)}>
+            <div class="ph-modal" onClick={(event) => event.stopPropagation()}>
+              <h3>添加账号 · {providerName(state().provider)}</h3>
+              <p>{state().text}</p>
+              <Show when={state().url}>
+                <a class="ph-link" href={state().url} target="_blank" rel="noreferrer">
+                  {state().url}
+                </a>
+              </Show>
+              <div class="ph-modal-footer">
+                <Show when={state().url}>
+                  <button class="ph-btn" onClick={() => ctx.system.openExternal(state().url!)}>
+                    打开登录页
+                  </button>
+                </Show>
+                <button class="ph-btn" onClick={() => setLogin(undefined)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function CreditsTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [order, setOrder] = createSignal<string[]>([])
+  const [provider, setProvider] = createSignal<string>()
+  const [credits, setCredits] = createSignal<unknown>()
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+
+  onMount(async () => {
+    try {
+      const next = (await hub(ctx, "provider.getOrder")) as { order: string[] }
+      setOrder(next.order)
+      setProvider(next.order[0])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  })
+
+  const load = async (id: string) => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      setCredits(await hub(ctx, "credits.status", { provider: id }))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const claim = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      setCredits(await hub(ctx, "credits.claimAll"))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <div class="ph-toolbar">
+        <select class="ph-select" value={provider()} onChange={(event) => setProvider(event.currentTarget.value)}>
+          <For each={order()}>{(id) => <option value={id}>{providerName(id)}</option>}</For>
+        </select>
+        <button class="ph-btn" disabled={busy()} onClick={() => provider() && void load(provider()!)}>
+          查询积分
+        </button>
+        <button class="ph-btn" disabled={busy()} onClick={() => void claim()}>
+          一键领取 / 签到
+        </button>
+      </div>
+
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+
+      <Show when={credits()} fallback={<p class="ph-muted">选择渠道后点「查询积分」。</p>}>
+        <pre class="ph-json">{JSON.stringify(credits(), null, 2)}</pre>
+      </Show>
+    </div>
+  )
+}
+
+function GatewayTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [gateway, setGateway] = createSignal<Gateway>()
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+
+  const load = async () => {
+    try {
+      setGateway((await hub(ctx, "gateway.getEnabled")) as Gateway)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => void load())
+
+  const toggle = async (enabled: boolean) => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await hub(ctx, "gateway.setEnabled", { enabled })
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleLan = async (allowLan: boolean) => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await hub(ctx, "gateway.setAllowLan", { allowLan })
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+
+      <Show when={gateway()} fallback={<p class="ph-muted">读取网关状态…</p>}>
+        {(state) => (
+          <div class="ph-panel">
+            <div class="ph-row">
+              <span>状态</span>
+              <strong data-tone={state().running ? "ok" : "warn"}>
+                {state().running ? "运行中" : "未运行"}
+                {state().blockedByEnv ? "（被环境变量阻止）" : ""}
+              </strong>
+            </div>
+            <div class="ph-row">
+              <span>地址</span>
+              <code>{state().address ? `http://${state().address!.host}:${state().address!.port}/v1` : "—"}</code>
+            </div>
+            <div class="ph-row">
+              <span>模型</span>
+              <strong>{state().models?.length ?? 0} 个</strong>
+            </div>
+            <div class="ph-row">
+              <span>访问密钥</span>
+              <code class="ph-key">{state().apiKey?.value ?? "—"}</code>
+              <button
+                class="ph-btn ph-btn-sm"
+                onClick={() => state().apiKey?.value && void ctx.system.copy(state().apiKey!.value)}
+              >
+                复制
+              </button>
+            </div>
+            <div class="ph-row">
+              <span>启用网关</span>
+              <button class="ph-btn ph-btn-sm" disabled={busy()} onClick={() => void toggle(!state().enabled)}>
+                {state().enabled ? "停用" : "启用"}
+              </button>
+            </div>
+            <div class="ph-row">
+              <span>允许局域网访问</span>
+              <button class="ph-btn ph-btn-sm" disabled={busy()} onClick={() => void toggleLan(!state().allowLan)}>
+                {state().allowLan ? "关闭" : "开启"}
+              </button>
+            </div>
+            <Show when={state().lastError}>
+              <div class="ph-error">{state().lastError}</div>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function ModelsTab() {
+  const ctx = usePlugin<typeof definition>()
+  const [order, setOrder] = createSignal<string[]>([])
+  const [provider, setProvider] = createSignal<string>()
+  const [models, setModels] = createSignal<ModelInfo[]>([])
+  const [busy, setBusy] = createSignal<string>()
+  const [error, setError] = createSignal<string>()
+
+  const load = async (id: string) => {
+    setError(undefined)
+    try {
+      const result = (await hub(ctx, "model.list", { provider: id })) as { models: ModelInfo[] }
+      setModels(result.models ?? [])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(async () => {
+    try {
+      const next = (await hub(ctx, "provider.getOrder")) as { order: string[] }
+      setOrder(next.order)
+      setProvider(next.order[0])
+      if (next.order[0]) await load(next.order[0])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  })
+
+  const toggleModel = async (model: ModelInfo) => {
+    setBusy(model.id)
+    setError(undefined)
+    try {
+      await hub(ctx, "model.setDisabled", { provider: provider(), modelId: model.id, disabled: !model.disabled })
+      setModels(models().map((item) => (item.id === model.id ? { ...item, disabled: !item.disabled } : item)))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  return (
+    <div class="ph-section">
+      <div class="ph-toolbar">
+        <select
+          class="ph-select"
+          value={provider()}
+          onChange={(event) => {
+            setProvider(event.currentTarget.value)
+            void load(event.currentTarget.value)
+          }}
+        >
+          <For each={order()}>{(id) => <option value={id}>{providerName(id)}</option>}</For>
+        </select>
+      </div>
+
+      <Show when={error()}>
+        <div class="ph-error">{error()}</div>
+      </Show>
+
+      <div class="ph-models">
+        <For each={models()}>
+          {(model) => (
+            <label class="ph-model" data-disabled={model.disabled}>
+              <input
+                type="checkbox"
+                checked={!model.disabled}
+                disabled={busy() === model.id}
+                onChange={() => void toggleModel(model)}
+              />
+              <span>{model.name || model.id}</span>
+              <Show when={model.dead}>
+                <span class="ph-badge" data-tone="warn">
+                  失效
+                </span>
+              </Show>
+            </label>
+          )}
+        </For>
+      </div>
+    </div>
+  )
+}

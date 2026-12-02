@@ -1,0 +1,109 @@
+# opencode-providers-hub
+
+在 OpenCode V2 里以**兼容方式**运行 DSH 的 providers hub（`dsh-codearts-auth` / `dsh-providers-hub`），
+并把 DSH 上已有的账号和凭据全部迁移过来。
+
+Run the DSH providers hub inside OpenCode V2 through a compatibility host, migrate every account and
+credential, and expose the hub's model routes as a normal OpenCode provider.
+
+## 它做了什么
+
+1. **迁移数据**：首次加载时，把 `~/.dsh/.credentials.yaml` 和 `~/.dsh/jet-hub/` 复制到
+   `~/.config/opencode/providers-hub/`。此后只读写 OpenCode 自己的副本，删掉 DSH 也不影响。
+2. **兼容运行**：用一个独立的 cordis 上下文加载真实的 DSH 服务（`dsh-credentials`、
+   `dsh-credentials-local`、`dsh-llm`、`dsh-commands`）和 hub 插件本身。账号池、令牌静默续期、
+   积分逻辑全部沿用原实现，没有重写。
+3. **接入 OpenCode**：hub 会在本机启动一个 OpenAI 兼容网关（默认 `127.0.0.1:18736`）。
+   插件把网关注册成 OpenCode provider `providers-hub`，网关 `/v1/models` 返回多少模型，
+   OpenCode 的模型列表里就有多少。迁移时会把网关的「允许局域网访问」强制关掉，只监听回环地址。
+   模型清单会缓存到插件存储，OpenCode 启动时先按缓存注册，网关就绪后再刷新，所以不会出现
+   「启动后一段时间内没有模型」。
+   - 每个路由使用独立的 `family`：选择器按 family 折叠，共用 family 会只剩一行，缺失 family 会整组不显示。
+4. **重启友好**：插件重载时新实例复用已在运行的网关，不会抢端口；真正重启服务时随进程回收，
+   新进程重新拉起。
+5. **管理面板**：设置 → Providers Hub，分「账号 / 积分 / 网关 / 模型」四页。账号页按渠道列出
+   账号，支持启用/停用、刷新、测试、删除、浏览器登录新增；网关页可开关网关与局域网访问、复制
+   API Key；模型页可逐条启用/停用渠道模型。面板通过插件 RPC 调用 hub 自己的 `/api/jet-hub`
+   管理接口，不依赖 DSH 客户端。
+
+## 安装
+
+```bash
+git clone https://github.com/DRDRDRRDDRDR/opencode-providers-hub
+cd opencode-providers-hub
+bun install
+```
+
+在 `~/.config/opencode/opencode.jsonc` 的 `plugins` 里加一行本地路径：
+
+```jsonc
+{
+  "plugins": [
+    "C:/Users/you/opencode-providers-hub"
+  ]
+}
+```
+
+然后 `opencode reload`。首次加载会复制凭据，几秒后模型列表里出现 `Providers Hub`。
+
+## 数据与凭据
+
+| 位置 | 内容 |
+| --- | --- |
+| `~/.config/opencode/providers-hub/.credentials.yaml` | DSH 凭据仓库（账号 token、API key） |
+| `~/.config/opencode/providers-hub/jet-hub/` | 账号池、刷新日志、token 账本、选择偏好 |
+| `~/.config/opencode/providers-hub/openai-gateway/api-key` | 本机网关的访问密钥（自动生成） |
+
+迁移只读 DSH 原文件，不修改、不删除。想重新导入时删掉
+`~/.config/opencode/providers-hub` 再 reload 即可。
+
+> 这些文件是明文凭据，和 DSH 原来一样。不要把 `~/.config/opencode/providers-hub` 提交到仓库。
+
+## 配置
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PROVIDERS_HUB_PORT` | `18736` | 本机网关端口 |
+
+可以在 `opencode.jsonc` 的 `experimental` 或启动脚本里设置。端口被别的程序占用时，日志会出现
+`gateway did not become ready`。
+
+## 验证
+
+```bash
+opencode models | grep providers-hub      # 列出路由
+opencode run -m providers-hub/trae/Doubao-Seed-Code "只回复两个字：你好"
+```
+
+`scripts/probe.ts` 可以脱离 OpenCode 单独启动 hub，检查 provider 路由数量；
+`scripts/probe-sweep.ts` 会逐个渠道发一条最小请求，报告哪些账号还有效。
+
+## 已知限制
+
+- **登录方式**：面板目前实现「浏览器登录」这一条链路（`account.create` + `login.poll`，自动打开授权页）。
+  少数渠道需要单独输入 API Key、短信验证码或导入本机 cookie（如百智、MonkeyCode、魔搭、超级麦吉），
+  这些表单还没搬，先在 DSH 面板完成一次登录即可，迁移后的数据同样可用。
+- **账号失效不会自动复活**：DSH 里已经过期的 refresh token（例如 CodeArts 的
+  `refresh code has expired`）迁移过来仍然过期，需要在原 hub 面板里重新登录一次。
+- **高级页面未搬**：备份/恢复、网络设置、用量账本、模型目录同步等 Jet Hub 子页暂未实现；
+  账号池、积分、网关、模型这四块核心能力已可用。
+- **没有 Jet Hub 的完整面板**：本插件提供的是自建管理面板，不是原 DSH UI 的逐像素复刻。
+- **单一网关**：固定端口、固定 `providers-hub` provider ID。同一台机器多个 OpenCode
+  location 会共享第一个实例的网关。
+- 依赖 `dsh-codearts-auth@2.21.261109`（与 DSH 上运行版本一致，保证数据格式兼容）。
+  上游已改名 `dsh-providers-hub`，后续可按需升级。
+
+## 开发
+
+```bash
+bun install
+bun run typecheck
+bun run build      # 构建设置页 dist/gui-experimental.cjs
+```
+
+服务端源码 `src/index.ts`、`src/rpc.ts`；设置页在 `src/gui/`。OpenCode 直接加载服务端
+TypeScript，设置页需要先构建。
+
+## License
+
+MIT

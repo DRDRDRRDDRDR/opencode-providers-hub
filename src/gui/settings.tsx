@@ -193,6 +193,18 @@ function AccountsTab() {
   const testAccount = (account: Account) =>
     action(`test:${account.id}`, account.provider, () => hub(ctx, "account.test", { accountId: account.id }))
 
+  const retestAccount = (account: Account) =>
+    action(`retest:${account.id}`, account.provider, () => hub(ctx, "account.retest", { accountId: account.id }))
+
+  const resetAccount = (account: Account) =>
+    action(`reset:${account.id}`, account.provider, () => hub(ctx, "account.reset", { accountId: account.id }))
+
+  const retestProvider = (provider: string) =>
+    action(`retestAll:${provider}`, provider, () => hub(ctx, "account.retestAll", { provider }))
+
+  const resetProvider = (provider: string) =>
+    action(`resetAll:${provider}`, provider, () => hub(ctx, "account.resetAll", { provider }))
+
   const deleteAccount = (account: Account) => {
     if (!confirm(`删除账号 ${account.nickname ?? account.id}？凭据会一起清除。`)) return
     return action(`delete:${account.id}`, account.provider, () => hub(ctx, "account.delete", { accountId: account.id }))
@@ -286,6 +298,20 @@ function AccountsTab() {
                   <button class="ph-btn ph-btn-sm" onClick={() => void startLogin(provider)}>
                     添加账号
                   </button>
+                  <button
+                    class="ph-btn ph-btn-sm"
+                    disabled={busy() === `retestAll:${provider}`}
+                    onClick={() => void retestProvider(provider)}
+                  >
+                    重测全部
+                  </button>
+                  <button
+                    class="ph-btn ph-btn-sm"
+                    disabled={busy() === `resetAll:${provider}`}
+                    onClick={() => void resetProvider(provider)}
+                  >
+                    重置全部
+                  </button>
                   <span class="ph-chevron">{open() === provider ? "▾" : "▸"}</span>
                 </div>
               </div>
@@ -330,6 +356,20 @@ function AccountsTab() {
                               onClick={() => void testAccount(account)}
                             >
                               测试
+                            </button>
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={busy() === `retest:${account.id}`}
+                              onClick={() => void retestAccount(account)}
+                            >
+                              重测
+                            </button>
+                            <button
+                              class="ph-btn ph-btn-sm"
+                              disabled={busy() === `reset:${account.id}`}
+                              onClick={() => void resetAccount(account)}
+                            >
+                              重置
                             </button>
                             <button class="ph-btn ph-btn-sm ph-danger" onClick={() => void deleteAccount(account)}>
                               删除

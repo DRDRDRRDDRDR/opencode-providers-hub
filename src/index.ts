@@ -126,7 +126,19 @@ function hubVersion(): string {
 // Plugin reloads re-import this module, but the server process keeps globals.
 // Sharing the host avoids a second listener on the gateway port and keeps the
 // captured management route usable after a reload.
-const slot = globalThis as unknown as { __providersHub?: HubHost }
+const slot = globalThis as unknown as {
+  __providersHub?: HubHost
+  /**
+   * In-flight boot. `setup()` runs once per workspace and again on every
+   * plugin reload, and the boot is async, so without a shared promise each
+   * concurrent caller passes the `__providersHub` check before the first one
+   * has registered its host. That produced two or three hubs on the same
+   * state directory, each with its own account refresher writing the whole
+   * file back from its own stale snapshot. Keep the promise on globalThis so
+   * reloaded module instances join the boot instead of starting another one.
+   */
+  __providersHubMounting?: Promise<void>
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -345,22 +357,32 @@ export default Plugin.define({
       return state
     }
 
-    const mountHub = async () => {
+    const mountOnce = async () => {
       const existing = slot.__providersHub
       if (existing && existing.version === hubVersion()) {
-        try {
+        // Another workspace (or a reloaded copy of this module) already owns
+        // the host. Wait for its gateway instead of racing it with a second
+        // listener: a second host spawns another account refresher, and that
+        // refresher writes the whole state file back from its own stale
+        // snapshot, silently undoing provider toggles written elsewhere.
+        for (let attempt = 0; attempt < 40; attempt++) {
           const key = readKey()
           if (key) {
-            const models = await fetchModels(key)
-            if (models.length > 0) {
-              await publish(key, models)
-              log("reused the running hub")
-              return
+            try {
+              const models = await fetchModels(key)
+              if (models.length > 0) {
+                await publish(key, models)
+                log("reused the running hub")
+                return
+              }
+            } catch {
+              // gateway is still starting up
             }
           }
-        } catch {
-          // fall through to a fresh host
+          await sleep(500)
         }
+        log("reused the running hub; its gateway never answered")
+        return
       }
 
       startHost()
@@ -453,6 +475,16 @@ export default Plugin.define({
         return { text }
       },
     })
+
+    const mountHub = (): Promise<void> => {
+      const pending = slot.__providersHubMounting
+      if (pending) return pending
+      const run = mountOnce().finally(() => {
+        if (slot.__providersHubMounting === run) slot.__providersHubMounting = undefined
+      })
+      slot.__providersHubMounting = run
+      return run
+    }
 
     void mountHub().catch((error: unknown) => log(`boot failed: ${String(error)}`))
 

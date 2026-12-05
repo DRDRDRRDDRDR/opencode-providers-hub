@@ -15,6 +15,10 @@
  *    使 4.1 的 sg / 1017 / v4.1 在聚合里只剩一条 `aggregate/deepseek-v4-1-flash`。
  *    `-1017` 上游已由 codearts / modelscope 的既有覆盖并入。
  *
+ * 3. [patch-closed-provider-gate]  `aggregate-adapter.js`
+ *    关闭供应商后聚合不再往它发请求。原实现里目录缓存与候选序缓存都不认
+ *    `providerClosed`，且关闭时只失效**被关那家**的目录 ⇒ 最多 60 秒静默窗口。
+ *
  * 幂等：已打过（文件里出现对应标记）就跳过。锚点找不到时**报错退出**，不静默放过。
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -154,6 +158,95 @@ const results = [];
     text = text.replace(anchor, insert + anchor);
     writeFileSync(file, text, 'utf8');
     results.push('canonical-models.js: patched');
+  }
+}
+
+/* ───────────── 3. 关闭的供应商不得进入聚合候选 ───────────── */
+{
+  const file = join(libDir, 'aggregate-adapter.js');
+  let text = readFileSync(file, 'utf8');
+  const MARK = '[patch-closed-provider-gate]';
+  if (text.includes(MARK)) {
+    results.push('aggregate-adapter.js: already patched');
+  } else {
+    const replaceOnce = (needle, replacement, label) => {
+      const n = text.split(needle).length - 1;
+      if (n !== 1) {
+        console.error(`[patch-dsh-providers-hub] aggregate-adapter.js anchor "${label}" count=${n}; refusing to patch.`);
+        process.exit(1);
+      }
+      text = text.replace(needle, () => replacement);
+    };
+
+    // A. 建池时按「供应商关闭意图」剔除
+    replaceOnce(
+      '        if (cached !== undefined && now - cached.at < ttl)\n' +
+        '            return cached.targets;\n' +
+        '        const probe = this.expiryProbe();',
+      `        if (cached !== undefined && now - cached.at < ttl)
+            return cached.targets;
+        const probe = this.expiryProbe();
+        /**
+         * ${MARK} 供应商整体关闭是**意图**判据（\`accountPool.providerClosedFor\`），
+         * 与目录快照无关。目录缓存与候选序缓存都不认它 ⇒ 关闭后仍会命中旧候选序，
+         * 最多 60 秒继续往该渠道发请求。判据与 \`model-catalog.ts\` 骨架的
+         * \`closedWholeProvider\` 短路**同一来源**，不另造一套。 */
+        const closedNow = (provider) => this.options.accountPool?.providerClosedFor?.(provider) === true;`,
+      'probe/closedNow',
+    );
+
+    replaceOnce(
+      '                    if (this.gateOf(virtual.key, candidate.provider, candidate.realId, rejected) !== \'allowed\')\n' +
+        '                        continue;',
+      `                    // ${MARK} 已关闭的供应商不进池
+                    if (closedNow(candidate.provider))
+                        continue;
+                    if (this.gateOf(virtual.key, candidate.provider, candidate.realId, rejected) !== 'allowed')
+                        continue;`,
+      'auto-branch gate',
+    );
+
+    replaceOnce(
+      '                if (this.gateOf(virtual.key, candidate.provider, candidate.realId, rejected) !== \'allowed\')\n' +
+        '                    continue;',
+      `                // ${MARK} 已关闭的供应商不进池
+                if (closedNow(candidate.provider))
+                    continue;
+                if (this.gateOf(virtual.key, candidate.provider, candidate.realId, rejected) !== 'allowed')
+                    continue;`,
+      'single-branch gate',
+    );
+
+    // B. 关闭态并入候选序缓存指纹
+    replaceOnce(
+      '        const order = this.options.order?.() ?? {};',
+      `        /**
+         * ${MARK} 关闭态必须进指纹：候选序缓存的键就是本函数的返回值。
+         * 不把它算进去 ⇒ 用户关掉供应商后，旧候选序在 TTL 内仍能命中。
+         * 排序后拼接的理由同拒绝表。 */
+        const closedParts = [];
+        for (const virtual of this.catalog) {
+            for (const candidate of virtual.candidates) {
+                if (this.options.accountPool?.providerClosedFor?.(candidate.provider) === true)
+                    closedParts.push(\`\${virtual.key}\\u0000\${candidate.provider}\`);
+            }
+        }
+        closedParts.sort();
+        const order = this.options.order?.() ?? {};`,
+      'routingFingerprint order',
+    );
+
+    replaceOnce(
+      "            this.options.orderMode?.() === 'manual' ? 'manual' : 'expiry',\n" +
+        "        ].join('\\u0003');",
+      "            this.options.orderMode?.() === 'manual' ? 'manual' : 'expiry',\n" +
+        "            closedParts.join('\\u0004'),\n" +
+        "        ].join('\\u0003');",
+      'routingFingerprint return',
+    );
+
+    writeFileSync(file, text, 'utf8');
+    results.push('aggregate-adapter.js: patched');
   }
 }
 
